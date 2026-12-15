@@ -88,6 +88,29 @@ func TestDownloadAppUpdate(t *testing.T) {
 	})
 }
 
+func TestDownloadAppUpdatePicksExactName(t *testing.T) {
+	Scenario(t, "GIVEN 업데이트 zip에 이름 끝만 같은 xRcloneManager.exe가 진짜 파일보다 앞에 있음 WHEN 다운로드 THEN 이름이 정확히 같은 RcloneManager.exe만 추출한다 (부정 케이스)", func(t *testing.T) {
+		zipData := buildZip(t,
+			zipEntry{"xRcloneManager.exe", "decoy"},
+			zipEntry{"RcloneManager.exe", "real"},
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(zipData)
+		}))
+		defer srv.Close()
+
+		path, err := DownloadAppUpdate(srv.Client(), t.TempDir(), srv.URL)
+		thenNoError(t, err)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("추출된 exe 파일이 있어야 함: %v", err)
+		}
+		if string(data) != "real" {
+			t.Errorf("추출 내용 = %q, 기대값 %q", data, "real")
+		}
+	})
+}
+
 func TestCleanupPreviousExe(t *testing.T) {
 	Scenario(t, "GIVEN 이전 업데이트가 남긴 .old 백업 파일이 있음 WHEN 정리 실행 THEN 그 파일을 삭제한다", func(t *testing.T) {
 		dir := t.TempDir()

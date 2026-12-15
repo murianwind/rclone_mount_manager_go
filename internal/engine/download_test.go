@@ -185,3 +185,26 @@ func TestExtractFileFromZip(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractFileFromZipSkipsSymlink(t *testing.T) {
+	Scenario(t, "GIVEN zip에 rclone.exe라는 이름의 심볼릭 링크 항목만 있음 WHEN 추출 THEN 일반 파일이 아니라 건너뛰고 오류를 반환한다 (부정 케이스)", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		hdr := &zip.FileHeader{Name: "bin/rclone.exe", Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("/etc/passwd")); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := extractFileFromZip(buf.Bytes(), "rclone.exe"); err == nil {
+			t.Errorf("심볼릭 링크 항목만 있으면 오류가 나야 함")
+		}
+	})
+}
