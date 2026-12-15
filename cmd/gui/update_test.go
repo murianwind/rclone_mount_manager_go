@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -111,4 +112,68 @@ func TestFormatUpdateConfirmMessage(t *testing.T) {
 			t.Errorf("긴 본문이 잘린 것으로 보임 (메시지 길이 %d, 본문 길이 %d)", len(msg), len(longBody))
 		}
 	})
+}
+
+// fakeUpdateSteps는 applyDownloadedUpdate가 부르는 단계를 순서대로
+// 기록한다.
+type fakeUpdateSteps struct {
+	calls     []string
+	swapErr   error
+	launchErr error
+	mounts    []engine.Mount
+}
+
+func (f *fakeUpdateSteps) steps() updateSteps {
+	return updateSteps{
+		swap:    func() error { f.calls = append(f.calls, "swap"); return f.swapErr },
+		active:  func() []engine.Mount { f.calls = append(f.calls, "active"); return f.mounts },
+		unmount: func() { f.calls = append(f.calls, "unmount") },
+		launch:  func() error { f.calls = append(f.calls, "launch"); return f.launchErr },
+		remount: func(m engine.Mount) { f.calls = append(f.calls, "remount:"+m.ID) },
+	}
+}
+
+func TestApplyDownloadedUpdate(t *testing.T) {
+	mounts := []engine.Mount{{ID: "a"}, {ID: "b"}}
+
+	Scenario(t, "GIVEN 마운트 2개가 켜져 있음 WHEN 업데이트 적용 성공 THEN exe 교체, 마운트 해제, 새 exe 실행 순서로 진행하고 다시 마운트하지 않는다", func(t *testing.T) {
+		f := &fakeUpdateSteps{mounts: mounts}
+		if err := applyDownloadedUpdate(f.steps()); err != nil {
+			t.Fatalf("예상치 못한 오류: %v", err)
+		}
+		thenCalls(t, f.calls, "swap", "active", "unmount", "launch")
+	})
+
+	Scenario(t, "GIVEN 켜진 마운트가 없음 WHEN 업데이트 적용 THEN 마운트 해제 없이 교체하고 실행한다", func(t *testing.T) {
+		f := &fakeUpdateSteps{}
+		if err := applyDownloadedUpdate(f.steps()); err != nil {
+			t.Fatalf("예상치 못한 오류: %v", err)
+		}
+		thenCalls(t, f.calls, "swap", "active", "launch")
+	})
+
+	// 이슈 #4: 교체가 실패하면 마운트를 건드리지 않아야 한다.
+	Scenario(t, "GIVEN exe 교체가 실패함 WHEN 업데이트 적용 THEN 오류를 돌려주고 마운트는 해제하지 않는다 (부정 케이스)", func(t *testing.T) {
+		f := &fakeUpdateSteps{mounts: mounts, swapErr: errors.New("swap failed")}
+		if err := applyDownloadedUpdate(f.steps()); err == nil {
+			t.Fatalf("교체가 실패하면 오류가 나야 함")
+		}
+		thenCalls(t, f.calls, "swap")
+	})
+
+	// 이슈 #4: 새 exe가 실행되지 않으면 해제했던 마운트를 다시 연결한다.
+	Scenario(t, "GIVEN 새 exe 실행이 실패함 WHEN 업데이트 적용 THEN 오류를 돌려주고 해제했던 마운트를 모두 다시 연결한다 (부정 케이스)", func(t *testing.T) {
+		f := &fakeUpdateSteps{mounts: mounts, launchErr: errors.New("launch failed")}
+		if err := applyDownloadedUpdate(f.steps()); !errors.Is(err, f.launchErr) {
+			t.Fatalf("실행 오류를 그대로 돌려줘야 함, got %v", err)
+		}
+		thenCalls(t, f.calls, "swap", "active", "unmount", "launch", "remount:a", "remount:b")
+	})
+}
+
+func thenCalls(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("호출 순서 = %v, 기대값 %v", got, want)
+	}
 }

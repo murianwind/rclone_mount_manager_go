@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,14 +12,14 @@ import (
 
 // DownloadAppUpdate downloads a release asset zip (expected to contain
 // RcloneManager.exe) and extracts the exe to
-// destDir/RcloneManager_new.exe, ready for ApplyUpdate. The zip is only
+// destDir/RcloneManager_new.exe, ready for SwapInUpdate. The zip is only
 // used if its SHA-256 matches asset.Name's entry in sums, the release's
 // SHA256SUMS asset; otherwise an error is returned and nothing is
 // written. An empty sums (the release has no checksum file) is an error.
 //
 // This replaces the Python version's download_app_release(), which could
 // only ever save the update file for the user to swap in manually — a
-// running Windows exe can't be overwritten in place. ApplyUpdate below
+// running Windows exe can't be overwritten in place. SwapInUpdate below
 // solves that with the rename trick instead.
 func DownloadAppUpdate(client *http.Client, destDir string, asset, sums ReleaseAsset) (newExePath string, err error) {
 	if client == nil {
@@ -47,15 +49,12 @@ var launchFn = func(exePath string) error {
 	return cmd.Start()
 }
 
-// CleanupPreviousExe removes the .old backup ApplyUpdate leaves behind
-// after a successful update. Safe to call unconditionally on every
-// startup — a missing .old file is simply ignored, not an error.
-// CleanupPreviousExe removes the .old backup ApplyUpdate leaves behind
+// CleanupPreviousExe removes the .old backup SwapInUpdate leaves behind
 // after a successful update. Safe to call unconditionally on every
 // startup — a missing .old file is simply ignored, not an error.
 //
 // Retries with a short backoff instead of trying once: the new process
-// launches almost immediately after ApplyUpdate renames the *running*
+// launches almost immediately after SwapInUpdate renames the *running*
 // old process's own exe to .old, so the old process is often still in
 // the middle of shutting down (and therefore still holding that file
 // open) at the exact moment the new process's very first startup code
@@ -74,15 +73,16 @@ func CleanupPreviousExe(currentExe string) {
 	}
 }
 
-// ApplyUpdate swaps newExePath into place as currentExe and relaunches it.
-// Windows allows renaming (but not overwriting) a running executable, so:
+// SwapInUpdate puts newExePath in place as currentExe without launching
+// it yet. Windows allows renaming (but not overwriting) a running
+// executable, so:
 //  1. currentExe -> currentExe+".old" (frees up the original name)
 //  2. newExePath -> currentExe (the update takes its place)
-//  3. launch currentExe
 //
-// The caller should exit shortly after this returns successfully — the
-// new process is now running independently.
-func ApplyUpdate(currentExe, newExePath string) error {
+// If step 2 fails, step 1 is undone. Nothing else changes, so the caller
+// can swap before it stops any mounts, and give up cleanly if this fails.
+// Call LaunchUpdated next.
+func SwapInUpdate(currentExe, newExePath string) error {
 	old := currentExe + ".old"
 	_ = os.Remove(old) // clean up a leftover from a previous update, if any
 
@@ -93,5 +93,41 @@ func ApplyUpdate(currentExe, newExePath string) error {
 		_ = os.Rename(old, currentExe) // best-effort rollback
 		return err
 	}
-	return launchFn(currentExe)
+	return nil
+}
+
+// LaunchUpdated starts the exe SwapInUpdate put in place. If it can't be
+// started, the swap is undone (see rollbackUpdate) so the user keeps the
+// version that was running, and the error says whether that worked too.
+//
+// The caller should exit shortly after this returns successfully — the
+// new process is now running independently.
+func LaunchUpdated(currentExe, newExePath string) error {
+	err := launchFn(currentExe)
+	if err == nil {
+		return nil
+	}
+	if rbErr := rollbackUpdate(currentExe, newExePath); rbErr != nil {
+		return errors.Join(err, fmt.Errorf("could not roll back the update: %w", rbErr))
+	}
+	return err
+}
+
+// rollbackUpdate reverses SwapInUpdate: the update goes back to
+// newExePath and currentExe+".old" back to currentExe. If the .old backup
+// is gone, nothing is moved, so the update at least stays runnable where
+// it is.
+func rollbackUpdate(currentExe, newExePath string) error {
+	old := currentExe + ".old"
+	if _, err := os.Stat(old); err != nil {
+		return err
+	}
+	if err := os.Rename(currentExe, newExePath); err != nil {
+		return err
+	}
+	if err := os.Rename(old, currentExe); err != nil {
+		_ = os.Rename(newExePath, currentExe) // keep something at currentExe
+		return err
+	}
+	return nil
 }

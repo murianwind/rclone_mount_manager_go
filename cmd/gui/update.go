@@ -142,7 +142,8 @@ func missingAssetMessage(version, missing string) string {
 
 // performUpdate downloads the release zip, checks it against the
 // release's SHA256SUMS, swaps it into place, and
-// relaunches — then quits this (now-outdated) process.
+// relaunches — then quits this (now-outdated) process. The steps after
+// the download run through applyDownloadedUpdate.
 func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 	rm.logf("INFO", "[업데이트] 다운로드 시작: %s", asset.DownloadURL)
 	progress := dialog.NewCustomWithoutButtons("업데이트 중",
@@ -165,18 +166,26 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 			return
 		}
 
-		if active := rm.activeMountsSnapshot(); len(active) > 0 {
-			rm.logf("INFO", "[업데이트] 재시작 전 마운트 %d개 해제", len(active))
-			fyne.Do(func() {
-				progress.Hide()
-				progress = dialog.NewCustomWithoutButtons("업데이트 중",
-					widget.NewLabel("마운트 해제 중..."), rm.win)
-				progress.Show()
-			})
-			rm.unmountAllAndWait()
-		}
-
-		if err := engine.ApplyUpdate(currentExe, newExe); err != nil {
+		err = applyDownloadedUpdate(updateSteps{
+			swap:   func() error { return engine.SwapInUpdate(currentExe, newExe) },
+			active: rm.activeMountsSnapshot,
+			unmount: func() {
+				rm.logf("INFO", "[업데이트] 재시작 전 마운트 해제")
+				fyne.Do(func() {
+					progress.Hide()
+					progress = dialog.NewCustomWithoutButtons("업데이트 중",
+						widget.NewLabel("마운트 해제 중..."), rm.win)
+					progress.Show()
+				})
+				rm.unmountAllAndWait()
+			},
+			launch: func() error { return engine.LaunchUpdated(currentExe, newExe) },
+			remount: func(m engine.Mount) {
+				rm.logf("INFO", "[업데이트] 새 버전 실행 실패로 마운트 다시 연결: %s", m.ID)
+				rm.mount(m)
+			},
+		})
+		if err != nil {
 			rm.logf("ERROR", "[업데이트] 교체/재시작 실패: %v", err)
 			fyne.Do(func() { progress.Hide(); rm.revealWindow(); dialog.ShowError(err, rm.win) })
 			return
@@ -187,4 +196,41 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 			fyne.CurrentApp().Quit() // the new version is already launching
 		})
 	})
+}
+
+// updateSteps are the actions applyDownloadedUpdate runs, as functions so
+// the order and the failure handling can be tested without real files,
+// processes or mounts.
+type updateSteps struct {
+	swap    func() error          // put the new exe in place (engine.SwapInUpdate)
+	active  func() []engine.Mount // mounts running right now
+	unmount func()                // stop every running mount and wait
+	launch  func() error          // start the new exe; undoes the swap on failure (engine.LaunchUpdated)
+	remount func(engine.Mount)    // start one mount again
+}
+
+// applyDownloadedUpdate swaps in a downloaded update and starts it. The
+// swap comes first, so a failed swap leaves the mounts untouched. Mounts
+// are stopped only right before the launch, since the new process mounts
+// them itself; if the launch fails, the swap has already been undone and
+// the mounts that were running are started again.
+func applyDownloadedUpdate(s updateSteps) error {
+	if err := s.swap(); err != nil {
+		return err
+	}
+	active := s.active()
+	if len(active) > 0 {
+		s.unmount()
+	}
+	if err := s.launch(); err != nil {
+		// Remount even if the rollback inside launch failed: this process
+		// is still the one running, so it owns the mounts either way. In
+		// that case the update stays at the exe's path and runs on the next
+		// start; err (from LaunchUpdated) says so, and the caller shows it.
+		for _, m := range active {
+			s.remount(m)
+		}
+		return err
+	}
+	return nil
 }
