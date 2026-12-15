@@ -3,8 +3,10 @@ package engine
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -164,61 +166,107 @@ func TestCleanupPreviousExe(t *testing.T) {
 	})
 }
 
-func TestApplyUpdate(t *testing.T) {
-	Scenario(t, "GIVEN 실행 중인 구버전 exe와 다운로드된 신버전 exe WHEN 업데이트 적용 THEN 구버전은 .old로 보존되고 신버전이 그 자리를 대체하며 재실행된다", func(t *testing.T) {
-		dir := t.TempDir()
-		currentExe := filepath.Join(dir, "RcloneManager.exe")
-		newExe := filepath.Join(dir, "RcloneManager_new.exe")
-		givenOldExeAt(t, currentExe, "old-version")
-		givenOldExeAt(t, newExe, "new-version")
+// givenUpdateFiles는 실행 중인 구버전 exe와 내려받은 신버전 exe를 만들고
+// 두 경로를 돌려준다.
+func givenUpdateFiles(t *testing.T) (currentExe, newExe string) {
+	t.Helper()
+	dir := t.TempDir()
+	currentExe = filepath.Join(dir, "RcloneManager.exe")
+	newExe = filepath.Join(dir, "RcloneManager_new.exe")
+	givenOldExeAt(t, currentExe, "old-version")
+	givenOldExeAt(t, newExe, "new-version")
+	return currentExe, newExe
+}
+
+func thenFileHas(t *testing.T, path, want string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%s 가 있어야 함: %v", filepath.Base(path), err)
+	}
+	if string(data) != want {
+		t.Errorf("%s 내용 = %q, 기대값 %q", filepath.Base(path), data, want)
+	}
+}
+
+func TestSwapInUpdate(t *testing.T) {
+	Scenario(t, "GIVEN 실행 중인 구버전 exe와 다운로드된 신버전 exe WHEN 교체 THEN 구버전은 .old로 보존되고 신버전이 그 자리를 대체하며 아직 실행하지 않는다", func(t *testing.T) {
+		currentExe, newExe := givenUpdateFiles(t)
 		launched := withFakeLaunch(t)
 
-		err := ApplyUpdate(currentExe, newExe)
-		thenNoError(t, err)
+		thenNoError(t, SwapInUpdate(currentExe, newExe))
 
-		data, err := os.ReadFile(currentExe)
-		if err != nil {
-			t.Fatalf("교체 후 currentExe가 있어야 함: %v", err)
-		}
-		if string(data) != "new-version" {
-			t.Errorf("currentExe 내용 = %q, 기대값(신버전) %q", data, "new-version")
-		}
-
-		oldData, err := os.ReadFile(currentExe + ".old")
-		if err != nil {
-			t.Fatalf("구버전이 .old로 보존됐어야 함: %v", err)
-		}
-		if string(oldData) != "old-version" {
-			t.Errorf(".old 내용 = %q, 기대값 %q", oldData, "old-version")
-		}
-
-		if *launched != currentExe {
-			t.Errorf("%q가 재실행됐어야 하는데 %q", currentExe, *launched)
+		thenFileHas(t, currentExe, "new-version")
+		thenFileHas(t, currentExe+".old", "old-version")
+		if *launched != "" {
+			t.Errorf("교체 단계에서는 실행하지 않아야 하는데 %q 를 실행함", *launched)
 		}
 	})
 
 	// 부정 케이스: 신버전 파일이 없어서(다운로드 실패 등) 교체 자체가
 	// 안 되는 상황 — 이때 기존 exe를 잃어버리면 안 되고 롤백돼야 한다.
-	Scenario(t, "GIVEN 신버전 exe 파일이 존재하지 않음 WHEN 업데이트 적용 시도 THEN 오류를 반환하고 기존 exe를 원래 자리로 롤백한다 (부정 케이스)", func(t *testing.T) {
+	Scenario(t, "GIVEN 신버전 exe 파일이 존재하지 않음 WHEN 교체 시도 THEN 오류를 반환하고 기존 exe를 원래 자리로 롤백한다 (부정 케이스)", func(t *testing.T) {
 		dir := t.TempDir()
 		currentExe := filepath.Join(dir, "RcloneManager.exe")
 		givenOldExeAt(t, currentExe, "old-version")
-		missingNewExe := filepath.Join(dir, "does-not-exist.exe")
 
-		orig := launchFn
-		launchFn = func(exePath string) error { t.Fatalf("실패 시에는 launchFn이 호출되면 안 됨"); return nil }
-		defer func() { launchFn = orig }()
-
-		if err := ApplyUpdate(currentExe, missingNewExe); err == nil {
+		if err := SwapInUpdate(currentExe, filepath.Join(dir, "does-not-exist.exe")); err == nil {
 			t.Fatalf("신버전 exe가 없으면 오류가 나야 함")
 		}
+		thenFileHas(t, currentExe, "old-version")
+	})
+}
 
-		data, err := os.ReadFile(currentExe)
-		if err != nil {
-			t.Fatalf("currentExe가 원래 자리로 롤백돼 있어야 함: %v", err)
+func TestLaunchUpdated(t *testing.T) {
+	Scenario(t, "GIVEN 교체가 끝난 상태 WHEN 새 exe 실행 성공 THEN 교체된 그대로 두고 새 exe를 실행한다", func(t *testing.T) {
+		currentExe, newExe := givenUpdateFiles(t)
+		launched := withFakeLaunch(t)
+		thenNoError(t, SwapInUpdate(currentExe, newExe))
+
+		thenNoError(t, LaunchUpdated(currentExe, newExe))
+
+		if *launched != currentExe {
+			t.Errorf("%q 가 실행됐어야 하는데 %q", currentExe, *launched)
 		}
-		if string(data) != "old-version" {
-			t.Errorf("롤백 후 currentExe 내용 = %q, 기대값 %q", data, "old-version")
+		thenFileHas(t, currentExe, "new-version")
+	})
+
+	// 부정 케이스(이슈 #4): 새 exe 실행에 실패하면 교체를 되돌려, 사용자가
+	// 실행되지 않는 exe만 갖게 되는 일이 없어야 한다.
+	Scenario(t, "GIVEN 교체가 끝난 상태 WHEN 새 exe 실행 실패 THEN 오류를 반환하고 구버전 exe를 원래 자리로, 신버전은 내려받은 자리로 되돌린다 (부정 케이스)", func(t *testing.T) {
+		currentExe, newExe := givenUpdateFiles(t)
+		thenNoError(t, SwapInUpdate(currentExe, newExe))
+		orig := launchFn
+		launchFn = func(string) error { return errors.New("launch failed") }
+		t.Cleanup(func() { launchFn = orig })
+
+		err := LaunchUpdated(currentExe, newExe)
+		if err == nil || !strings.Contains(err.Error(), "launch failed") {
+			t.Fatalf("실행 실패 오류를 돌려줘야 함, got %v", err)
 		}
+
+		thenFileHas(t, currentExe, "old-version")
+		thenFileHas(t, newExe, "new-version")
+		if _, err := os.Stat(currentExe + ".old"); !os.IsNotExist(err) {
+			t.Errorf("되돌린 뒤에는 .old가 남지 않아야 함: %v", err)
+		}
+	})
+
+	Scenario(t, "GIVEN 실행에 실패했고 .old 백업마저 사라짐 WHEN 새 exe 실행 실패 THEN 실행 오류와 되돌리기 오류를 함께 돌려준다 (부정 케이스)", func(t *testing.T) {
+		currentExe, newExe := givenUpdateFiles(t)
+		thenNoError(t, SwapInUpdate(currentExe, newExe))
+		if err := os.Remove(currentExe + ".old"); err != nil {
+			t.Fatal(err)
+		}
+		orig := launchFn
+		launchFn = func(string) error { return errors.New("launch failed") }
+		t.Cleanup(func() { launchFn = orig })
+
+		err := LaunchUpdated(currentExe, newExe)
+		if err == nil || !strings.Contains(err.Error(), "launch failed") || !strings.Contains(err.Error(), "roll back") {
+			t.Fatalf("실행 오류와 되돌리기 오류가 모두 담겨야 함, got %v", err)
+		}
+		// 되돌릴 구버전이 없으면 신버전이라도 제자리에 남아 있어야 한다.
+		thenFileHas(t, currentExe, "new-version")
 	})
 }
