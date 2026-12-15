@@ -3,7 +3,6 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -14,6 +13,12 @@ import (
 // (Timeout: 0 / unlimited) — a stalled GitHub API response would otherwise
 // hang the calling goroutine forever with no error.
 var defaultAPIClient = &http.Client{Timeout: 15 * time.Second}
+
+// maxAPIResponseBytes caps a GitHub "latest release" API response. Real
+// responses are a few tens of KB even with long release notes and dozens
+// of assets, so 5MB only stops an abnormal response from exhausting
+// memory. A var (not a const) only so tests can lower it.
+var maxAPIResponseBytes int64 = 5 << 20
 
 // RcloneReleaseAPI / AppReleaseAPI mirror the two GitHub "latest release"
 // endpoints polled by _check_versions_async(): rclone's wiserain fork, and
@@ -47,7 +52,7 @@ func FetchLatestReleaseTag(client *http.Client, apiURL string) (string, error) {
 		return "", fmt.Errorf("unexpected status %d from %s", resp.StatusCode, apiURL)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAllLimited(resp.Body, maxAPIResponseBytes, apiURL)
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +105,7 @@ func FetchLatestRelease(client *http.Client, apiURL string) (Release, error) {
 		return Release{}, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, apiURL)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAllLimited(resp.Body, maxAPIResponseBytes, apiURL)
 	if err != nil {
 		return Release{}, err
 	}

@@ -22,11 +22,12 @@ var defaultDownloadClient = &http.Client{Timeout: 2 * time.Minute}
 // maxDownloadBytes / maxExtractedBytes cap how much a release download
 // and the exe unpacked from it may take in memory, so an oversized
 // response or a zip bomb fails with an error instead of exhausting RAM.
-// 200MB is more than twice today's rclone.exe (about 87MB unpacked,
-// 33MB zipped, in the v1.76.0-341 Windows release). They're vars
-// (not consts) only so tests can lower them.
+// Both can be held at once, so the worst case is their sum (300MB).
+// Today's rclone release (v1.76.0-341, Windows) is about 33MB zipped and
+// 87MB unpacked, so each cap leaves more than twice that room. They're
+// vars (not consts) only so tests can lower them.
 var (
-	maxDownloadBytes  int64 = 200 << 20
+	maxDownloadBytes  int64 = 100 << 20
 	maxExtractedBytes int64 = 200 << 20
 )
 
