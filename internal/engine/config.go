@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -155,16 +157,33 @@ func parseConfig(data []byte) (Config, error) {
 	return cfg, nil
 }
 
-// Save writes cfg to mounts.json atomically (write to a temp file, then
-// rename over the target), backing up the previous valid file to
-// mounts.json.bak first. Mirrors save_config().
+// saveMu serialises Save across every Store value in the process. Store is
+// a plain value type that gets copied around, so the lock can't live in it.
+// It does not guard against a second running copy of the app: two processes
+// can still interleave their backup and config writes, but each file is
+// replaced atomically, so the last writer wins and nothing is left half
+// written.
+var saveMu sync.Mutex
+
+// staleTempAge is how old a leftover temp file must be before Save deletes
+// it. A newer one may belong to a save still running in another process.
+const staleTempAge = time.Hour
+
+// Save writes cfg to mounts.json atomically, backing up the previous valid
+// file to mounts.json.bak first. Both files are written through
+// writeFileAtomic, so a crash or power loss leaves either the old or the new
+// content, never a partial file. Mirrors save_config().
 func (s Store) Save(cfg Config) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+
 	path := s.configPath()
+	s.removeStaleTempFiles()
 
 	// 기존 파일이 유효한 JSON이면 백업 (손상된 파일로 백업을 덮어쓰지 않음)
-	if existing, err := os.ReadFile(path); err == nil {
-		if json.Valid(existing) {
-			_ = os.WriteFile(s.backupPath(), existing, 0o644)
+	if existing, err := os.ReadFile(path); err == nil && json.Valid(existing) {
+		if berr := writeFileAtomic(s.backupPath(), existing); berr != nil {
+			s.log("WARN", fmt.Sprintf("[설정] mounts.json.bak 백업 실패: %v", berr))
 		}
 	}
 
@@ -172,9 +191,64 @@ func (s Store) Save(cfg Config) error {
 	if err != nil {
 		return err
 	}
+	return writeFileAtomic(path, data)
+}
 
-	tmp := filepath.Join(s.Dir, "mounts.json.tmp")
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+// removeStaleTempFiles deletes temp files that a crashed save left behind
+// (writeFileAtomic's "<name>.*.tmp" and the fixed mounts.json.tmp older
+// versions used), as long as they are older than staleTempAge.
+func (s Store) removeStaleTempFiles() {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-staleTempAge)
+	for _, e := range entries {
+		if e.IsDir() || !isLeftoverTempName(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(s.Dir, e.Name()))
+		}
+	}
+}
+
+// isLeftoverTempName reports whether name is a temp file Save may have left:
+// "mounts.json.<random>.tmp", "mounts.json.bak.<random>.tmp" (both from
+// writeFileAtomic) or the fixed "mounts.json.tmp" of older versions. Names
+// are compared directly rather than with filepath.Glob, so brackets or other
+// pattern characters in the folder path can't change what matches.
+func isLeftoverTempName(name string) bool {
+	return strings.HasPrefix(name, "mounts.json.") && strings.HasSuffix(name, ".tmp")
+}
+
+// writeFileAtomic writes data to a uniquely named temp file next to path,
+// flushes it to disk, then renames it over path. The temp file is removed
+// if any step fails.
+func writeFileAtomic(path string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp, 0o644); err != nil { // CreateTemp makes 0600; keep the old mode
 		return err
 	}
 	return os.Rename(tmp, path)
