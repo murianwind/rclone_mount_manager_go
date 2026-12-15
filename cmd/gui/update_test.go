@@ -164,8 +164,8 @@ func TestApplyDownloadedUpdate(t *testing.T) {
 	// 이슈 #4: 새 exe가 실행되지 않으면 해제했던 마운트를 다시 연결한다.
 	Scenario(t, "GIVEN 새 exe 실행이 실패함 WHEN 업데이트 적용 THEN 오류를 돌려주고 해제했던 마운트를 모두 다시 연결한다 (부정 케이스)", func(t *testing.T) {
 		f := &fakeUpdateSteps{mounts: mounts, launchErr: errors.New("launch failed")}
-		if err := applyDownloadedUpdate(f.steps()); err == nil {
-			t.Fatalf("실행이 실패하면 오류가 나야 함")
+		if err := applyDownloadedUpdate(f.steps()); !errors.Is(err, f.launchErr) {
+			t.Fatalf("실행 오류를 그대로 돌려줘야 함, got %v", err)
 		}
 		thenCalls(t, f.calls, "swap", "active", "unmount", "launch", "remount:a", "remount:b")
 	})

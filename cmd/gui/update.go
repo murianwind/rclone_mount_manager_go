@@ -223,6 +223,10 @@ func applyDownloadedUpdate(s updateSteps) error {
 		s.unmount()
 	}
 	if err := s.launch(); err != nil {
+		// Remount even if the rollback inside launch failed: this process
+		// is still the one running, so it owns the mounts either way. In
+		// that case the update stays at the exe's path and runs on the next
+		// start; err (from LaunchUpdated) says so, and the caller shows it.
 		for _, m := range active {
 			s.remount(m)
 		}

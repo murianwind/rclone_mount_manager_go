@@ -252,6 +252,25 @@ func TestLaunchUpdated(t *testing.T) {
 		}
 	})
 
+	Scenario(t, "GIVEN 실행에 실패했고 신버전을 돌려놓을 자리가 디렉터리로 막혀 있음 WHEN 새 exe 실행 실패 THEN 두 오류를 함께 돌려주고 신버전과 .old 백업을 그대로 둔다 (부정 케이스)", func(t *testing.T) {
+		currentExe, newExe := givenUpdateFiles(t)
+		thenNoError(t, SwapInUpdate(currentExe, newExe))
+		// 내려받은 자리에 비어 있지 않은 디렉터리를 만들어 첫 rename을 실패시킨다.
+		if err := os.MkdirAll(filepath.Join(newExe, "blocker"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		orig := launchFn
+		launchFn = func(string) error { return errors.New("launch failed") }
+		t.Cleanup(func() { launchFn = orig })
+
+		err := LaunchUpdated(currentExe, newExe)
+		if err == nil || !strings.Contains(err.Error(), "launch failed") || !strings.Contains(err.Error(), "roll back") {
+			t.Fatalf("실행 오류와 되돌리기 오류가 모두 담겨야 함, got %v", err)
+		}
+		thenFileHas(t, currentExe, "new-version")
+		thenFileHas(t, currentExe+".old", "old-version")
+	})
+
 	Scenario(t, "GIVEN 실행에 실패했고 .old 백업마저 사라짐 WHEN 새 exe 실행 실패 THEN 실행 오류와 되돌리기 오류를 함께 돌려준다 (부정 케이스)", func(t *testing.T) {
 		currentExe, newExe := givenUpdateFiles(t)
 		thenNoError(t, SwapInUpdate(currentExe, newExe))
