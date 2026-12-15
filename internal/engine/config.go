@@ -73,30 +73,21 @@ func (s Store) Load() (Config, error) {
 		return DefaultConfig(), nil
 	}
 
-	data, err := os.ReadFile(path)
+	cfg, err := readConfigFile(path)
 	if err == nil {
-		var cfg Config
-		if err := json.Unmarshal(data, &cfg); err == nil {
-			if cfg.Mounts == nil {
-				cfg.Mounts = []Mount{}
-			}
-			return cfg, nil
-		}
+		return cfg, nil
 	}
 	s.log("ERROR", fmt.Sprintf("[설정] mounts.json 파싱 실패: %v", err))
 
 	// 1차 복구: mounts.json.bak
-	if bdata, berr := os.ReadFile(s.backupPath()); berr == nil {
-		var cfg Config
-		if uerr := json.Unmarshal(bdata, &cfg); uerr == nil {
-			if cfg.Mounts == nil {
-				cfg.Mounts = []Mount{}
-			}
+	if _, statErr := os.Stat(s.backupPath()); statErr == nil {
+		bcfg, berr := readConfigFile(s.backupPath())
+		if berr == nil {
 			s.log("INFO", "[설정] mounts.json.bak 으로 자동 복구 완료")
-			_ = s.Save(cfg) // best-effort; failure here shouldn't block recovery
-			return cfg, nil
+			_ = s.Save(bcfg) // best-effort; failure here shouldn't block recovery
+			return bcfg, nil
 		}
-		s.log("ERROR", "[설정] mounts.json.bak 도 손상됨")
+		s.log("ERROR", fmt.Sprintf("[설정] mounts.json.bak 도 손상됨: %v", berr))
 	}
 
 	// 2차: 손상된 원본을 보존 (삭제하지 않고 타임스탬프 붙여 이름 변경)
@@ -109,6 +100,23 @@ func (s Store) Load() (Config, error) {
 	}
 
 	return DefaultConfig(), nil
+}
+
+// readConfigFile reads and parses one config file. The returned error is
+// the read or JSON error itself, so the caller can log the real cause.
+func readConfigFile(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.Mounts == nil {
+		cfg.Mounts = []Mount{}
+	}
+	return cfg, nil
 }
 
 // Save writes cfg to mounts.json atomically (write to a temp file, then
