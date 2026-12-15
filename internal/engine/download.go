@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -74,22 +75,37 @@ func extractRcloneExeFromZip(data []byte) ([]byte, error) {
 	return extractFileFromZip(data, "rclone.exe")
 }
 
-func extractFileFromZip(data []byte, nameSuffix string) ([]byte, error) {
+// extractFileFromZip returns the contents of the first regular file in
+// the zip whose base name is exactly name, whatever folder it sits in.
+// Directory entries and files that merely end with name (e.g.
+// "xrclone.exe" for "rclone.exe") are skipped.
+func extractFileFromZip(data []byte, name string) ([]byte, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range zr.File {
-		if strings.HasSuffix(f.Name, nameSuffix) {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			return io.ReadAll(rc)
+		if !isZipEntryNamed(f, name) {
+			continue
 		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		return io.ReadAll(rc)
 	}
-	return nil, fmt.Errorf("%s not found in downloaded archive", nameSuffix)
+	return nil, fmt.Errorf("%s not found in downloaded archive", name)
+}
+
+// isZipEntryNamed reports whether f is a regular file whose base name is
+// exactly name. Backslashes are treated as separators too, since zips
+// made on Windows sometimes store paths that way.
+func isZipEntryNamed(f *zip.File, name string) bool {
+	if !f.Mode().IsRegular() {
+		return false
+	}
+	return path.Base(strings.ReplaceAll(f.Name, `\`, "/")) == name
 }
 
 func httpGetBytes(client *http.Client, url string) ([]byte, error) {
