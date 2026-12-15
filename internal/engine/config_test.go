@@ -2,12 +2,16 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // ── 키워드 ──
@@ -111,6 +115,16 @@ func thenNoTempFiles(t *testing.T, dir string) {
 	matches, _ := filepath.Glob(filepath.Join(dir, "*.tmp*"))
 	if len(matches) != 0 {
 		t.Errorf("임시 파일이 남으면 안 됨: %v", matches)
+	}
+}
+
+// givenTempFileAged는 수정 시각이 age만큼 지난 임시 파일을 만든다.
+func givenTempFileAged(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	givenExistingFile(t, path, "{")
+	when := time.Now().Add(-age)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -343,6 +357,9 @@ func TestSave(t *testing.T) {
 		cfg, err := readConfigFile(filepath.Join(dir, "mounts.json"))
 		thenNoError(t, err)
 		thenMountCount(t, cfg, 1)
+		if !regexp.MustCompile(`^m(1[0-9]|[0-9])$`).MatchString(cfg.Mounts[0].Remote) {
+			t.Errorf("결과는 저장 20개 중 하나의 내용이어야 함, 실제 remote=%q", cfg.Mounts[0].Remote)
+		}
 		if _, err := readConfigFile(filepath.Join(dir, "mounts.json.bak")); err != nil {
 			t.Errorf("백업도 온전한 JSON이어야 함: %v", err)
 		}
@@ -361,5 +378,44 @@ func TestSave(t *testing.T) {
 			t.Fatal("디렉터리 위로는 저장할 수 없으니 오류여야 함")
 		}
 		thenNoTempFiles(t, dir)
+	})
+	Scenario(t, "GIVEN mounts.json.bak 자리에 비어 있지 않은 디렉터리 WHEN 저장 THEN 본 파일은 저장되고 백업 실패는 WARN 로그만 남기며 오류는 없다", func(t *testing.T) {
+		dir := t.TempDir()
+		givenExistingFile(t, filepath.Join(dir, "mounts.json"), `{"mounts":[{"remote":"old"}]}`)
+		if err := os.MkdirAll(filepath.Join(dir, "mounts.json.bak", "inner"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s, logs := givenStoreWithLog(dir)
+
+		err := whenSaved(s, Config{Mounts: []Mount{{Remote: "new"}}})
+		thenNoError(t, err)
+		cfg, err := readConfigFile(filepath.Join(dir, "mounts.json"))
+		thenNoError(t, err)
+		if len(cfg.Mounts) != 1 || cfg.Mounts[0].Remote != "new" {
+			t.Errorf("본 파일에는 새 설정이 있어야 함: %+v", cfg)
+		}
+		thenLogged(t, *logs, "WARN", "mounts.json.bak 백업 실패")
+		thenNoTempFiles(t, dir)
+	})
+
+	Scenario(t, "GIVEN 오래된 임시 파일과 방금 만든 임시 파일이 남아 있음 WHEN 저장 THEN 오래된 것만 지우고 방금 것은 남긴다", func(t *testing.T) {
+		dir := t.TempDir()
+		stale := []string{"mounts.json.111.tmp", "mounts.json.bak.222.tmp", "mounts.json.tmp"}
+		for _, name := range stale {
+			givenTempFileAged(t, filepath.Join(dir, name), 2*time.Hour)
+		}
+		fresh := filepath.Join(dir, "mounts.json.333.tmp")
+		givenTempFileAged(t, fresh, 0)
+
+		err := whenSaved(givenStoreAt(dir), Config{Mounts: []Mount{}})
+		thenNoError(t, err)
+		for _, name := range stale {
+			if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("오래된 임시 파일 %s 는 지워져야 함 (stat: %v)", name, err)
+			}
+		}
+		if _, err := os.Stat(fresh); err != nil {
+			t.Errorf("다른 저장이 쓰는 중일 수 있는 방금 만든 임시 파일은 남아야 함: %v", err)
+		}
 	})
 }
