@@ -3,6 +3,7 @@ package engine
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -90,4 +91,31 @@ func TestParseLocalRcloneVersion(t *testing.T) {
 			t.Errorf("expected no match")
 		}
 	})
+}
+
+func TestReleaseAPIResponseSizeLimit(t *testing.T) {
+	Scenario(t, "GIVEN 릴리스 API 응답이 상한보다 큼 WHEN 최신 태그 조회 THEN 오류를 반환한다 (부정 케이스)", func(t *testing.T) {
+		withAPIResponseLimit(t, 32)
+		srv := serveBytes(t, []byte(`{"tag_name":"v1.0.0","body":"`+strings.Repeat("a", 64)+`"}`))
+
+		if _, err := FetchLatestReleaseTag(srv.Client(), srv.URL); err == nil {
+			t.Errorf("상한을 넘는 API 응답은 오류가 나야 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 릴리스 API 응답이 상한보다 큼 WHEN 최신 릴리스 조회 THEN 오류를 반환한다 (부정 케이스)", func(t *testing.T) {
+		withAPIResponseLimit(t, 32)
+		srv := serveBytes(t, []byte(`{"tag_name":"v1.0.0","body":"`+strings.Repeat("a", 64)+`"}`))
+
+		if _, err := FetchLatestRelease(srv.Client(), srv.URL); err == nil {
+			t.Errorf("상한을 넘는 API 응답은 오류가 나야 함")
+		}
+	})
+}
+
+func withAPIResponseLimit(t *testing.T, limit int64) {
+	t.Helper()
+	orig := maxAPIResponseBytes
+	maxAPIResponseBytes = limit
+	t.Cleanup(func() { maxAPIResponseBytes = orig })
 }
