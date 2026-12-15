@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -155,16 +156,24 @@ func parseConfig(data []byte) (Config, error) {
 	return cfg, nil
 }
 
-// Save writes cfg to mounts.json atomically (write to a temp file, then
-// rename over the target), backing up the previous valid file to
-// mounts.json.bak first. Mirrors save_config().
+// saveMu serialises Save across every Store value in the process. Store is
+// a plain value type that gets copied around, so the lock can't live in it.
+var saveMu sync.Mutex
+
+// Save writes cfg to mounts.json atomically, backing up the previous valid
+// file to mounts.json.bak first. Both files are written through
+// writeFileAtomic, so a crash or power loss leaves either the old or the new
+// content, never a partial file. Mirrors save_config().
 func (s Store) Save(cfg Config) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+
 	path := s.configPath()
 
 	// 기존 파일이 유효한 JSON이면 백업 (손상된 파일로 백업을 덮어쓰지 않음)
-	if existing, err := os.ReadFile(path); err == nil {
-		if json.Valid(existing) {
-			_ = os.WriteFile(s.backupPath(), existing, 0o644)
+	if existing, err := os.ReadFile(path); err == nil && json.Valid(existing) {
+		if berr := writeFileAtomic(s.backupPath(), existing); berr != nil {
+			s.log("WARN", fmt.Sprintf("[설정] mounts.json.bak 백업 실패: %v", berr))
 		}
 	}
 
@@ -172,9 +181,36 @@ func (s Store) Save(cfg Config) error {
 	if err != nil {
 		return err
 	}
+	return writeFileAtomic(path, data)
+}
 
-	tmp := filepath.Join(s.Dir, "mounts.json.tmp")
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+// writeFileAtomic writes data to a uniquely named temp file next to path,
+// flushes it to disk, then renames it over path. The temp file is removed
+// if any step fails.
+func writeFileAtomic(path string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp, 0o644); err != nil { // CreateTemp makes 0600; keep the old mode
 		return err
 	}
 	return os.Rename(tmp, path)

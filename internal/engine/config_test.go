@@ -2,9 +2,11 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -82,6 +84,33 @@ func thenNoCorruptedCopy(t *testing.T, dir string) {
 	matches, _ := filepath.Glob(filepath.Join(dir, "mounts.json.corrupted-*"))
 	if len(matches) != 0 {
 		t.Errorf("손상 파일로 옮기면 안 됨: %v", matches)
+	}
+}
+
+// whenSavedConcurrently는 같은 dir을 가리키는 Store 값을 n개 만들어 동시에
+// 저장하고, 각 저장의 오류를 돌려준다. 저장 i는 remote 이름이 "m<i>"인
+// 마운트 하나를 담는다.
+func whenSavedConcurrently(dir string, n int) []error {
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = givenStoreAt(dir).Save(Config{Mounts: []Mount{{Remote: fmt.Sprintf("m%d", i)}}})
+		}(i)
+	}
+	wg.Wait()
+	return errs
+}
+
+// thenNoTempFiles는 저장이 끝난 뒤 dir에 임시 파일(*.tmp)이 남지 않았는지
+// 확인한다.
+func thenNoTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	matches, _ := filepath.Glob(filepath.Join(dir, "*.tmp*"))
+	if len(matches) != 0 {
+		t.Errorf("임시 파일이 남으면 안 됨: %v", matches)
 	}
 }
 
@@ -271,9 +300,7 @@ func TestSave(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("mounts.json이 생성됐어야 함: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "mounts.json.tmp")); err == nil {
-			t.Errorf("원자적 rename 후에는 임시 파일이 남아있으면 안 됨")
-		}
+		thenNoTempFiles(t, dir)
 	})
 
 	Scenario(t, "GIVEN 기존에 유효한 mounts.json이 있음 WHEN 새 설정을 저장 THEN 기존 내용이 .bak으로 백업되고 새 내용으로 교체된다", func(t *testing.T) {
@@ -302,5 +329,37 @@ func TestSave(t *testing.T) {
 		if len(currentCfg.Mounts) != 1 || currentCfg.Mounts[0].Remote != "new" {
 			t.Errorf("mounts.json에는 새 설정(new)이 들어있어야 하는데 %+v", currentCfg)
 		}
+	})
+	Scenario(t, "GIVEN 같은 디렉터리를 가리키는 Store 값 여러 개 WHEN 동시에 저장 THEN 모두 성공하고 mounts.json은 그중 하나의 온전한 내용이며 임시 파일이 남지 않는다", func(t *testing.T) {
+		dir := t.TempDir()
+		givenExistingFile(t, filepath.Join(dir, "mounts.json"), `{"mounts":[]}`)
+
+		errs := whenSavedConcurrently(dir, 20)
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("저장 %d 실패: %v", i, err)
+			}
+		}
+		cfg, err := readConfigFile(filepath.Join(dir, "mounts.json"))
+		thenNoError(t, err)
+		thenMountCount(t, cfg, 1)
+		if _, err := readConfigFile(filepath.Join(dir, "mounts.json.bak")); err != nil {
+			t.Errorf("백업도 온전한 JSON이어야 함: %v", err)
+		}
+		thenNoTempFiles(t, dir)
+	})
+
+	Scenario(t, "GIVEN mounts.json 자리에 비어 있지 않은 디렉터리 WHEN 저장 THEN 오류를 돌려주고 임시 파일을 남기지 않는다 (부정 케이스)", func(t *testing.T) {
+		dir := t.TempDir()
+		blocked := filepath.Join(dir, "mounts.json")
+		if err := os.MkdirAll(filepath.Join(blocked, "inner"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		err := whenSaved(givenStoreAt(dir), Config{Mounts: []Mount{}})
+		if err == nil {
+			t.Fatal("디렉터리 위로는 저장할 수 없으니 오류여야 함")
+		}
+		thenNoTempFiles(t, dir)
 	})
 }
