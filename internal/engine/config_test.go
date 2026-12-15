@@ -419,3 +419,27 @@ func TestSave(t *testing.T) {
 		}
 	})
 }
+
+func TestIsLeftoverTempName(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"mounts.json.123.tmp", true},
+		{"mounts.json.bak.456.tmp", true},
+		{"mounts.json.tmp", true},     // older versions' fixed name
+		{"mounts.json.bak.tmp", true}, // any mounts.json.*.tmp counts
+		{"mounts.json", false},
+		{"mounts.json.bak", false},
+		{"mounts.json.corrupted-20261215_120000", false},
+		{"mounts.json.tmp.txt", false},
+		{"other.json.tmp", false},
+	}
+	for _, c := range cases {
+		Scenario(t, fmt.Sprintf("GIVEN 파일 이름 %q WHEN 남은 임시 파일인지 판단 THEN %v", c.name, c.want), func(t *testing.T) {
+			if got := isLeftoverTempName(c.name); got != c.want {
+				t.Errorf("isLeftoverTempName(%q) = %v, 기대값 %v", c.name, got, c.want)
+			}
+		})
+	}
+}
