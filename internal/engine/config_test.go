@@ -181,7 +181,7 @@ func TestLoad(t *testing.T) {
 		_, err := whenLoaded(s)
 		thenNoError(t, err)
 		wantErr := json.Unmarshal([]byte("{also bad"), &Config{})
-		thenLogged(t, *logs, "ERROR", "mounts.json.bak 도 손상됨: "+wantErr.Error())
+		thenLogged(t, *logs, "ERROR", "mounts.json.bak 사용 불가: "+wantErr.Error())
 	})
 
 	Scenario(t, "GIVEN mounts.json은 깨졌고 백업은 정상 WHEN 로드 THEN 백업 내용으로 복구하고 원본의 실제 JSON 오류를 로그에 남긴다", func(t *testing.T) {
@@ -234,6 +234,21 @@ func TestLoad(t *testing.T) {
 		thenStillDirectory(t, path)
 		thenNoCorruptedCopy(t, dir)
 		thenLogged(t, *logs, "INFO", "mounts.json.bak 설정으로 시작함")
+	})
+
+	Scenario(t, "GIVEN mounts.json을 읽을 수 없고 백업도 깨짐 WHEN 로드 THEN 원본을 그대로 두고 기본값과 오류를 돌려주며 백업 오류를 로그에 남긴다 (부정 케이스)", func(t *testing.T) {
+		dir := t.TempDir()
+		path := givenUnreadableConfig(t, dir)
+		givenExistingFile(t, filepath.Join(dir, "mounts.json.bak"), "{also bad")
+		s, logs := givenStoreWithLog(dir)
+
+		cfg, err := whenLoaded(s)
+		thenErrorContains(t, err, path)
+		thenMountCount(t, cfg, 0)
+		thenStillDirectory(t, path)
+		thenNoCorruptedCopy(t, dir)
+		wantErr := json.Unmarshal([]byte("{also bad"), &Config{})
+		thenLogged(t, *logs, "ERROR", "mounts.json.bak 사용 불가: "+wantErr.Error())
 	})
 
 	Scenario(t, "GIVEN 정상적인 mounts.json (mounts 키 존재) WHEN 로드 THEN 있는 그대로 파싱된다", func(t *testing.T) {

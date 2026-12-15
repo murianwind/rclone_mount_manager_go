@@ -119,15 +119,15 @@ func (s Store) loadWithoutPrimary() Config {
 	return DefaultConfig()
 }
 
-// readBackup reads mounts.json.bak, logging why it couldn't be used unless
-// it simply doesn't exist.
+// readBackup reads mounts.json.bak, logging why it couldn't be used (a read
+// or JSON error) unless it simply doesn't exist.
 func (s Store) readBackup() (Config, bool) {
 	cfg, err := readConfigFile(s.backupPath())
 	switch {
 	case err == nil:
 		return cfg, true
 	case !errors.Is(err, fs.ErrNotExist): // a missing backup isn't worth logging
-		s.log("ERROR", fmt.Sprintf("[설정] mounts.json.bak 도 손상됨: %v", err))
+		s.log("ERROR", fmt.Sprintf("[설정] mounts.json.bak 사용 불가: %v", err))
 	}
 	return Config{}, false
 }
