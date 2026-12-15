@@ -3,8 +3,6 @@ package engine
 import (
 	"archive/zip"
 	"bytes"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,25 +53,27 @@ func TestDownloadAppUpdate(t *testing.T) {
 	// 남던 원인). 이 부정 케이스가 다시 발생하지 않는지 고정해둔다.
 	Scenario(t, "GIVEN client가 nil로 전달됨(과거 실제 크래시 버그) WHEN 업데이트 다운로드 THEN panic 없이 기본 클라이언트로 정상 동작한다 (부정 케이스/회귀 테스트)", func(t *testing.T) {
 		zipData := buildFakeAppZip(t, []byte("new-exe-bytes"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(zipData)
-		}))
-		defer srv.Close()
+		srv := serveRelease(t, map[string][]byte{
+			"RcloneManager.zip": zipData,
+			SHA256SumsAssetName: []byte(sha256Line("RcloneManager.zip", zipData)),
+		})
+		asset, sums := appRelease(srv)
 
-		if _, err := DownloadAppUpdate(nil, t.TempDir(), srv.URL); err != nil {
+		if _, err := DownloadAppUpdate(nil, t.TempDir(), asset, sums); err != nil {
 			t.Fatalf("예상치 못한 오류: %v", err)
 		}
 	})
 
 	Scenario(t, "GIVEN RcloneManager.exe가 든 정상 업데이트 zip WHEN 다운로드 THEN RcloneManager_new.exe로 추출된다", func(t *testing.T) {
 		zipData := buildFakeAppZip(t, []byte("new-exe-bytes"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(zipData)
-		}))
-		defer srv.Close()
+		srv := serveRelease(t, map[string][]byte{
+			"RcloneManager.zip": zipData,
+			SHA256SumsAssetName: []byte(sha256Line("RcloneManager.zip", zipData)),
+		})
+		asset, sums := appRelease(srv)
 
 		destDir := t.TempDir()
-		path, err := DownloadAppUpdate(srv.Client(), destDir, srv.URL)
+		path, err := DownloadAppUpdate(srv.Client(), destDir, asset, sums)
 		thenNoError(t, err)
 		if path != filepath.Join(destDir, "RcloneManager_new.exe") {
 			t.Errorf("예상치 못한 경로: %q", path)
@@ -94,12 +94,13 @@ func TestDownloadAppUpdatePicksExactName(t *testing.T) {
 			zipEntry{"xRcloneManager.exe", "decoy"},
 			zipEntry{"RcloneManager.exe", "real"},
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(zipData)
-		}))
-		defer srv.Close()
+		srv := serveRelease(t, map[string][]byte{
+			"RcloneManager.zip": zipData,
+			SHA256SumsAssetName: []byte(sha256Line("RcloneManager.zip", zipData)),
+		})
+		asset, sums := appRelease(srv)
 
-		path, err := DownloadAppUpdate(srv.Client(), t.TempDir(), srv.URL)
+		path, err := DownloadAppUpdate(srv.Client(), t.TempDir(), asset, sums)
 		thenNoError(t, err)
 		data, err := os.ReadFile(path)
 		if err != nil {

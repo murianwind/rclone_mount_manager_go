@@ -32,23 +32,24 @@ func buildFakeRcloneZip(t *testing.T, exeContent []byte) []byte {
 	return buf.Bytes()
 }
 
-// givenDownloadURLRedirectsTo는 rcloneDownloadURLFn을 테스트 서버로
-// 임시 교체한다 (실제 GitHub 대신 httptest 서버를 쓰기 위한 대역).
-func givenDownloadURLRedirectsTo(t *testing.T, url string) {
+// givenVerifiedRcloneRelease는 zip과 그 해시가 맞게 적힌 SHA256SUMS를
+// 함께 내주는 rclone 릴리스 서버를 띄우고, 다운로드 주소를 그쪽으로
+// 바꾼다. 해시 검증 자체는 checksum_test.go에서 따로 다룬다.
+func givenVerifiedRcloneRelease(t *testing.T, zipData []byte) *httptest.Server {
 	t.Helper()
-	orig := rcloneDownloadURLFn
-	rcloneDownloadURLFn = func(version string) string { return url }
-	t.Cleanup(func() { rcloneDownloadURLFn = orig })
+	zipName := "rclone-v1.65.0-windows-amd64.zip"
+	srv := serveRelease(t, map[string][]byte{
+		zipName:             zipData,
+		SHA256SumsAssetName: []byte(sha256Line(zipName, zipData)),
+	})
+	givenRcloneReleaseAt(t, srv)
+	return srv
 }
 
 func TestDownloadRclone(t *testing.T) {
 	Scenario(t, "GIVEN 정상적인 rclone.exe가 든 zip WHEN 다운로드 THEN rclone.exe로 바로 설치된다", func(t *testing.T) {
 		zipData := buildFakeRcloneZip(t, []byte("fake_exe"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(zipData)
-		}))
-		defer srv.Close()
-		givenDownloadURLRedirectsTo(t, srv.URL)
+		srv := givenVerifiedRcloneRelease(t, zipData)
 
 		destDir := t.TempDir()
 		status, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
@@ -70,11 +71,7 @@ func TestDownloadRclone(t *testing.T) {
 	// 교체할 수 없는 상황 — Python 버전의 PermissionError 폴백에 대응.
 	Scenario(t, "GIVEN 대상 rclone.exe 자리가 잠겨있어 직접 쓸 수 없음 WHEN 다운로드 THEN rclone_new.exe로 대신 저장하고 수동 교체 상태를 반환한다 (부정 케이스)", func(t *testing.T) {
 		zipData := buildFakeRcloneZip(t, []byte("fake_exe_v2"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(zipData)
-		}))
-		defer srv.Close()
-		givenDownloadURLRedirectsTo(t, srv.URL)
+		srv := givenVerifiedRcloneRelease(t, zipData)
 
 		destDir := t.TempDir()
 		// rclone.exe 자리에 디렉터리를 만들어, "지금은 교체 불가"
@@ -105,11 +102,7 @@ func TestDownloadRclone(t *testing.T) {
 		_, _ = zw.Create("readme.txt")
 		zw.Close()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write(buf.Bytes())
-		}))
-		defer srv.Close()
-		givenDownloadURLRedirectsTo(t, srv.URL)
+		srv := givenVerifiedRcloneRelease(t, buf.Bytes())
 
 		if _, err := DownloadRclone(srv.Client(), t.TempDir(), "1.65.0"); err == nil {
 			t.Errorf("zip에 rclone.exe가 없으면 오류가 나야 함")

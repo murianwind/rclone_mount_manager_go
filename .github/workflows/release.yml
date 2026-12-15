@@ -101,10 +101,23 @@ jobs:
       - name: Create ZIP archive
         run: Compress-Archive -Path RcloneManager.exe -DestinationPath RcloneManager.zip
 
+      # 앱이 내려받은 업데이트가 손상·변조되지 않았는지 확인할 수 있도록
+      # sha256sum 형식("<해시>  <파일 이름>", 소문자, LF)의 체크섬 파일을
+      # 함께 올린다. 이 파일이 없는 릴리스는 앱이 업데이트를 거부한다.
+      - name: Create SHA256SUMS
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash RcloneManager.zip -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText((Join-Path $PWD "SHA256SUMS"), "$hash  RcloneManager.zip`n", [System.Text.Encoding]::ASCII)
+          Get-Content SHA256SUMS
+
       # ── 3. 릴리스 업로드 ──
       - name: Upload Asset to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
-          files: RcloneManager.zip
+          files: |
+            RcloneManager.zip
+            SHA256SUMS
+          fail_on_unmatched_files: true
           prerelease: ${{ env.PRERELEASE }}

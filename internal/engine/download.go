@@ -39,18 +39,23 @@ const (
 	DownloadStatusManual    = "manual"    // saved alongside; needs manual swap
 )
 
-// rcloneDownloadURLFn builds the wiserain fork release asset URL for a
-// given version. It's a package var (not a plain function) so tests can
+// rcloneReleaseURLFn builds the download URL of one asset of a wiserain
+// fork release. It's a package var (not a plain function) so tests can
 // redirect it at an httptest server instead of the real GitHub releases
 // CDN.
-var rcloneDownloadURLFn = func(version string) string {
-	return fmt.Sprintf(
-		"https://github.com/wiserain/rclone/releases/download/v%s/rclone-v%s-windows-amd64.zip",
-		version, version)
+var rcloneReleaseURLFn = func(version, asset string) string {
+	return fmt.Sprintf("https://github.com/wiserain/rclone/releases/download/v%s/%s", version, asset)
+}
+
+// rcloneZipName is the Windows build's asset name in a wiserain release.
+func rcloneZipName(version string) string {
+	return fmt.Sprintf("rclone-v%s-windows-amd64.zip", version)
 }
 
 // DownloadRclone downloads the given rclone version and installs it as
-// rclone.exe in destDir, mirroring download_rclone().
+// rclone.exe in destDir, mirroring download_rclone(). The zip is checked
+// against the release's SHA256SUMS first; if that file is missing, has
+// no entry for the zip, or lists a different hash, nothing is written.
 //
 // If destDir/rclone.exe can't be written directly — e.g. it's locked by a
 // running mount process, the situation the Python version specifically
@@ -62,7 +67,11 @@ func DownloadRclone(client *http.Client, destDir, version string) (status string
 		client = defaultDownloadClient
 	}
 
-	data, err := httpGetBytes(client, rcloneDownloadURLFn(version))
+	zipName := rcloneZipName(version)
+	data, err := downloadVerified(client,
+		rcloneReleaseURLFn(version, zipName),
+		rcloneReleaseURLFn(version, SHA256SumsAssetName),
+		zipName)
 	if err != nil {
 		return "", err
 	}
@@ -124,6 +133,12 @@ func isZipEntryNamed(f *zip.File, name string) bool {
 }
 
 func httpGetBytes(client *http.Client, url string) ([]byte, error) {
+	return httpGetBytesLimited(client, url, maxDownloadBytes)
+}
+
+// httpGetBytesLimited is httpGetBytes with its own size limit, for
+// downloads that should be much smaller than a release zip.
+func httpGetBytesLimited(client *http.Client, url string, limit int64) ([]byte, error) {
 	if client == nil {
 		client = defaultDownloadClient
 	}
@@ -135,10 +150,10 @@ func httpGetBytes(client *http.Client, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url)
 	}
-	if resp.ContentLength > maxDownloadBytes {
-		return nil, fmt.Errorf("download from %s is too large (%d bytes, limit %d)", url, resp.ContentLength, maxDownloadBytes)
+	if resp.ContentLength > limit {
+		return nil, fmt.Errorf("download from %s is too large (%d bytes, limit %d)", url, resp.ContentLength, limit)
 	}
-	return readAllLimited(resp.Body, maxDownloadBytes, url)
+	return readAllLimited(resp.Body, limit, url)
 }
 
 // readAllLimited reads r to the end like io.ReadAll, but fails once more

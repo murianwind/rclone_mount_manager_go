@@ -10,18 +10,21 @@ import (
 
 // DownloadAppUpdate downloads a release asset zip (expected to contain
 // RcloneManager.exe) and extracts the exe to
-// destDir/RcloneManager_new.exe, ready for ApplyUpdate.
+// destDir/RcloneManager_new.exe, ready for ApplyUpdate. The zip is only
+// used if its SHA-256 matches asset.Name's entry in sums, the release's
+// SHA256SUMS asset; otherwise an error is returned and nothing is
+// written. An empty sums (the release has no checksum file) is an error.
 //
 // This replaces the Python version's download_app_release(), which could
 // only ever save the update file for the user to swap in manually — a
 // running Windows exe can't be overwritten in place. ApplyUpdate below
 // solves that with the rename trick instead.
-func DownloadAppUpdate(client *http.Client, destDir, assetURL string) (newExePath string, err error) {
+func DownloadAppUpdate(client *http.Client, destDir string, asset, sums ReleaseAsset) (newExePath string, err error) {
 	if client == nil {
 		client = defaultDownloadClient
 	}
 
-	data, err := httpGetBytes(client, assetURL)
+	data, err := downloadVerified(client, asset.DownloadURL, sums.DownloadURL, asset.Name)
 	if err != nil {
 		return "", err
 	}

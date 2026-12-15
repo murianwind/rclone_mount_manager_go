@@ -13,26 +13,68 @@ func TestFindAsset(t *testing.T) {
 		{Name: "RcloneManager.zip", DownloadURL: "https://example.com/RcloneManager.zip"},
 	}
 
-	Scenario(t, "GIVEN 릴리스 자산 목록에 원하는 이름이 있음 WHEN 자산 검색 THEN 해당 다운로드 URL을 반환한다", func(t *testing.T) {
-		got := findAsset(assets, "RcloneManager.zip")
-		if got != "https://example.com/RcloneManager.zip" {
-			t.Errorf("got %q, RcloneManager.zip의 URL이어야 함", got)
+	Scenario(t, "GIVEN 릴리스 자산 목록에 원하는 이름이 있음 WHEN 자산 검색 THEN 그 자산(이름과 다운로드 URL)을 반환한다", func(t *testing.T) {
+		got, ok := findAsset(assets, "RcloneManager.zip")
+		if !ok || got != assets[1] {
+			t.Errorf("got %+v, %v — RcloneManager.zip 자산이어야 함", got, ok)
 		}
 	})
 
 	// 부정 케이스: 릴리스가 발행됐지만 원하는 자산 이름이 없는 상황
 	// (예: 빌드 워크플로가 다른 이름으로 올린 경우).
-	Scenario(t, "GIVEN 원하는 이름의 자산이 목록에 없음 WHEN 자산 검색 THEN 빈 문자열을 반환한다 (부정 케이스)", func(t *testing.T) {
-		got := findAsset(assets, "does-not-exist.zip")
-		if got != "" {
-			t.Errorf("got %q, 찾는 자산이 없으면 빈 문자열이어야 함", got)
+	Scenario(t, "GIVEN 원하는 이름의 자산이 목록에 없음 WHEN 자산 검색 THEN 찾지 못했다고 반환한다 (부정 케이스)", func(t *testing.T) {
+		if got, ok := findAsset(assets, "does-not-exist.zip"); ok {
+			t.Errorf("got %+v, 찾는 자산이 없으면 ok=false여야 함", got)
 		}
 	})
 
-	Scenario(t, "GIVEN 자산 목록 자체가 nil임(릴리스에 자산이 아예 없음) WHEN 자산 검색 THEN 빈 문자열을 반환한다 (부정 케이스)", func(t *testing.T) {
-		got := findAsset(nil, "RcloneManager.zip")
-		if got != "" {
-			t.Errorf("got %q, 자산이 없으면 빈 문자열이어야 함", got)
+	Scenario(t, "GIVEN 자산 목록 자체가 nil임(릴리스에 자산이 아예 없음) WHEN 자산 검색 THEN 찾지 못했다고 반환한다 (부정 케이스)", func(t *testing.T) {
+		if got, ok := findAsset(nil, "RcloneManager.zip"); ok {
+			t.Errorf("got %+v, 자산이 없으면 ok=false여야 함", got)
+		}
+	})
+}
+
+func TestPickUpdateAssets(t *testing.T) {
+	zipAsset := engine.ReleaseAsset{Name: updateAssetName, DownloadURL: "https://example.com/RcloneManager.zip"}
+	sumsAsset := engine.ReleaseAsset{Name: engine.SHA256SumsAssetName, DownloadURL: "https://example.com/SHA256SUMS"}
+
+	Scenario(t, "GIVEN 릴리스에 업데이트 zip과 SHA256SUMS가 모두 있음 WHEN 업데이트 자산 고르기 THEN 둘 다 돌려주고 빠진 것이 없다", func(t *testing.T) {
+		zip, sums, missing := pickUpdateAssets([]engine.ReleaseAsset{sumsAsset, zipAsset})
+		if zip != zipAsset || sums != sumsAsset || missing != "" {
+			t.Errorf("got %+v, %+v, missing=%q", zip, sums, missing)
+		}
+	})
+
+	Scenario(t, "GIVEN 릴리스에 SHA256SUMS가 없음 WHEN 업데이트 자산 고르기 THEN 빠진 파일로 SHA256SUMS를 알려준다 (부정 케이스)", func(t *testing.T) {
+		if _, _, missing := pickUpdateAssets([]engine.ReleaseAsset{zipAsset}); missing != engine.SHA256SumsAssetName {
+			t.Errorf("missing = %q, 기대값 %q", missing, engine.SHA256SumsAssetName)
+		}
+	})
+
+	Scenario(t, "GIVEN 릴리스에 업데이트 zip이 없음 WHEN 업데이트 자산 고르기 THEN 빠진 파일로 zip 이름을 알려준다 (부정 케이스)", func(t *testing.T) {
+		if _, _, missing := pickUpdateAssets([]engine.ReleaseAsset{sumsAsset}); missing != updateAssetName {
+			t.Errorf("missing = %q, 기대값 %q", missing, updateAssetName)
+		}
+	})
+}
+
+func TestMissingAssetMessage(t *testing.T) {
+	Scenario(t, "GIVEN SHA256SUMS가 빠짐 WHEN 안내 문구 구성 THEN 체크섬 파일이 없어 업데이트하지 않는다고 알린다", func(t *testing.T) {
+		msg := missingAssetMessage("1.2.0", engine.SHA256SumsAssetName)
+		for _, want := range []string{"1.2.0", engine.SHA256SumsAssetName, "체크섬"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%q 가 포함돼야 함: %q", want, msg)
+			}
+		}
+	})
+
+	Scenario(t, "GIVEN 업데이트 zip이 빠짐 WHEN 안내 문구 구성 THEN 다운로드 파일을 찾지 못했다고 알린다", func(t *testing.T) {
+		msg := missingAssetMessage("1.2.0", updateAssetName)
+		for _, want := range []string{"1.2.0", updateAssetName, "다운로드 파일"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%q 가 포함돼야 함: %q", want, msg)
+			}
 		}
 	})
 }
