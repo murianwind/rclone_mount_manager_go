@@ -40,16 +40,15 @@ func (rm *rcloneManager) checkForUpdate(manual bool) {
 			return
 		}
 
-		assetURL := findAsset(rel.Assets, updateAssetName)
-		if assetURL == "" {
-			rm.logf("ERROR", "[업데이트] v%s 릴리스에 %s 자산이 없음", rel.Version, updateAssetName)
+		asset, sums, missing := pickUpdateAssets(rel.Assets)
+		if missing != "" {
+			rm.logf("ERROR", "[업데이트] v%s 릴리스에 %s 자산이 없어 업데이트하지 않음", rel.Version, missing)
 			if manual {
 				fyne.Do(func() {
-					dialog.ShowInformation("업데이트 확인",
-						fmt.Sprintf("v%s가 있지만 다운로드 파일(%s)을 찾지 못했습니다.", rel.Version, updateAssetName), rm.win)
+					dialog.ShowInformation("업데이트 확인", missingAssetMessage(rel.Version, missing), rm.win)
 				})
 			}
-			return // release published without the expected asset — nothing to offer
+			return // without both files there's nothing safe to offer
 		}
 		rm.logf("INFO", "[업데이트] v%s 다운로드 가능, 확인창 표시", rel.Version)
 
@@ -58,7 +57,7 @@ func (rm *rcloneManager) checkForUpdate(manual bool) {
 			rm.appUpdateAvailable = true
 			rm.updateTrayTooltip()
 			rm.showUpdateConfirmDialog(rel.Version, rel.Body, func() {
-				rm.performUpdate(assetURL)
+				rm.performUpdate(asset, sums)
 			})
 		})
 	})
@@ -106,29 +105,54 @@ func formatUpdateConfirmMessage(version, body string) string {
 	return msg + "\n\n지금 업데이트할까요? (적용 후 앱이 자동으로 재시작됩니다)"
 }
 
-// findAsset returns the download URL of the release asset named name, or
-// "" if not present. Pulled out as a pure function for testing.
-func findAsset(assets []engine.ReleaseAsset, name string) string {
+// findAsset returns the release asset named name, and whether it was
+// found. Pulled out as a pure function for testing.
+func findAsset(assets []engine.ReleaseAsset, name string) (engine.ReleaseAsset, bool) {
 	for _, a := range assets {
 		if a.Name == name {
-			return a.DownloadURL
+			return a, true
 		}
 	}
-	return ""
+	return engine.ReleaseAsset{}, false
 }
 
-// performUpdate downloads the release zip, swaps it into place, and
+// pickUpdateAssets returns the update zip and the release's SHA256SUMS
+// file, which DownloadAppUpdate needs to verify the zip. missing names
+// the first of the two the release lacks, or is "" when both are there.
+func pickUpdateAssets(assets []engine.ReleaseAsset) (zip, sums engine.ReleaseAsset, missing string) {
+	zip, ok := findAsset(assets, updateAssetName)
+	if !ok {
+		return zip, sums, updateAssetName
+	}
+	sums, ok = findAsset(assets, engine.SHA256SumsAssetName)
+	if !ok {
+		return zip, sums, engine.SHA256SumsAssetName
+	}
+	return zip, sums, ""
+}
+
+// missingAssetMessage is what a manual update check tells the user when
+// the newer release lacks one of the files pickUpdateAssets needs.
+func missingAssetMessage(version, missing string) string {
+	if missing == engine.SHA256SumsAssetName {
+		return fmt.Sprintf("v%s가 있지만 내려받은 파일이 손상되거나 바뀌지 않았는지 확인할 체크섬 파일(%s)이 없어 업데이트하지 않습니다.", version, missing)
+	}
+	return fmt.Sprintf("v%s가 있지만 다운로드 파일(%s)을 찾지 못했습니다.", version, missing)
+}
+
+// performUpdate downloads the release zip, checks it against the
+// release's SHA256SUMS, swaps it into place, and
 // relaunches — then quits this (now-outdated) process.
-func (rm *rcloneManager) performUpdate(assetURL string) {
-	rm.logf("INFO", "[업데이트] 다운로드 시작: %s", assetURL)
+func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
+	rm.logf("INFO", "[업데이트] 다운로드 시작: %s", asset.DownloadURL)
 	progress := dialog.NewCustomWithoutButtons("업데이트 중",
 		widget.NewLabel("새 버전을 다운로드하고 있습니다..."), rm.win)
 	progress.Show()
 
 	go rm.guard("app-update", func() {
-		newExe, err := engine.DownloadAppUpdate(nil, rm.appDir, assetURL)
+		newExe, err := engine.DownloadAppUpdate(nil, rm.appDir, asset, sums)
 		if err != nil {
-			rm.logf("ERROR", "[업데이트] 다운로드/추출 실패: %v", err)
+			rm.logf("ERROR", "[업데이트] 다운로드/검증/추출 실패: %v", err)
 			fyne.Do(func() { progress.Hide(); rm.revealWindow(); dialog.ShowError(err, rm.win) })
 			return
 		}
