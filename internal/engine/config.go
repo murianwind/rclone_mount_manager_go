@@ -2,7 +2,9 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -67,27 +69,32 @@ func (s Store) log(level, msg string) {
 //  3. backup missing/also corrupt -> rename the corrupted original to
 //     mounts.json.corrupted-<timestamp> (kept for manual recovery) and
 //     return DefaultConfig()
+//
+// A file that exists but can't be read (permissions, a lock, a directory in
+// its place) may still hold a good config, so it is left exactly where it
+// is: Load starts from mounts.json.bak (or DefaultConfig) without saving
+// over it, and returns an error so the caller can tell the user.
 func (s Store) Load() (Config, error) {
 	path := s.configPath()
-	if _, err := os.Stat(path); err != nil {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultConfig(), nil
 	}
+	if err != nil {
+		return s.loadWithoutPrimary(), fmt.Errorf("cannot read mounts.json, left it as is: %w", err)
+	}
 
-	cfg, err := readConfigFile(path)
+	cfg, err := parseConfig(data)
 	if err == nil {
 		return cfg, nil
 	}
 	s.log("ERROR", fmt.Sprintf("[설정] mounts.json 파싱 실패: %v", err))
 
 	// 1차 복구: mounts.json.bak
-	if _, statErr := os.Stat(s.backupPath()); statErr == nil {
-		bcfg, berr := readConfigFile(s.backupPath())
-		if berr == nil {
-			s.log("INFO", "[설정] mounts.json.bak 으로 자동 복구 완료")
-			_ = s.Save(bcfg) // best-effort; failure here shouldn't block recovery
-			return bcfg, nil
-		}
-		s.log("ERROR", fmt.Sprintf("[설정] mounts.json.bak 도 손상됨: %v", berr))
+	if bcfg, ok := s.readBackup(); ok {
+		s.log("INFO", "[설정] mounts.json.bak 으로 자동 복구 완료")
+		_ = s.Save(bcfg) // best-effort; failure here shouldn't block recovery
+		return bcfg, nil
 	}
 
 	// 2차: 손상된 원본을 보존 (삭제하지 않고 타임스탬프 붙여 이름 변경)
@@ -102,6 +109,29 @@ func (s Store) Load() (Config, error) {
 	return DefaultConfig(), nil
 }
 
+// loadWithoutPrimary picks the config to start from when mounts.json exists
+// but can't be read. It never writes, so the unreadable file stays intact.
+func (s Store) loadWithoutPrimary() Config {
+	if bcfg, ok := s.readBackup(); ok {
+		s.log("INFO", "[설정] mounts.json 을 읽을 수 없어 mounts.json.bak 설정으로 시작함 (원본은 그대로 둠)")
+		return bcfg
+	}
+	return DefaultConfig()
+}
+
+// readBackup reads mounts.json.bak, logging why it couldn't be used unless
+// it simply doesn't exist.
+func (s Store) readBackup() (Config, bool) {
+	cfg, err := readConfigFile(s.backupPath())
+	switch {
+	case err == nil:
+		return cfg, true
+	case !errors.Is(err, fs.ErrNotExist): // a missing backup isn't worth logging
+		s.log("ERROR", fmt.Sprintf("[설정] mounts.json.bak 도 손상됨: %v", err))
+	}
+	return Config{}, false
+}
+
 // readConfigFile reads and parses one config file. The returned error is
 // the read or JSON error itself, so the caller can log the real cause.
 func readConfigFile(path string) (Config, error) {
@@ -109,6 +139,12 @@ func readConfigFile(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return parseConfig(data)
+}
+
+// parseConfig decodes mounts.json content, normalising a missing mounts
+// list to an empty one.
+func parseConfig(data []byte) (Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, err

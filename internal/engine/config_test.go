@@ -39,6 +39,52 @@ func thenLogged(t *testing.T, logs []string, level, want string) {
 	t.Errorf("%s 로그에 %q 가 있어야 함, 남은 로그: %q", level, want, logs)
 }
 
+// thenNoLogContaining은 want를 담은 로그 줄이 하나도 없는지 확인한다.
+func thenNoLogContaining(t *testing.T, logs []string, want string) {
+	t.Helper()
+	for _, l := range logs {
+		if strings.Contains(l, want) {
+			t.Errorf("로그에 %q 가 있으면 안 됨: %q", want, l)
+		}
+	}
+}
+
+// givenUnreadableConfig는 mounts.json 자리에 디렉터리를 만들어 읽을 수 없는
+// 설정 파일을 흉내 낸다(권한·잠금과 달리 OS와 실행 계정에 상관없이 재현됨).
+func givenUnreadableConfig(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "mounts.json")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func thenErrorContains(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("오류에 %q 가 담겨야 함, 실제: %v", want, err)
+	}
+}
+
+// thenStillDirectory는 읽지 못한 원본이 옮겨지거나 덮어써지지 않고 그 자리에
+// 그대로 있는지 확인한다.
+func thenStillDirectory(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		t.Errorf("%s 는 그대로 남아 있어야 함 (stat: %v)", path, err)
+	}
+}
+
+func thenNoCorruptedCopy(t *testing.T, dir string) {
+	t.Helper()
+	matches, _ := filepath.Glob(filepath.Join(dir, "mounts.json.corrupted-*"))
+	if len(matches) != 0 {
+		t.Errorf("손상 파일로 옮기면 안 됨: %v", matches)
+	}
+}
+
 func whenLoaded(s Store) (Config, error) { return s.Load() }
 
 func whenSaved(s Store, cfg Config) error { return s.Save(cfg) }
@@ -123,11 +169,7 @@ func TestLoad(t *testing.T) {
 
 		wantErr := json.Unmarshal([]byte("{bad"), &Config{})
 		thenLogged(t, *logs, "ERROR", "mounts.json 파싱 실패: "+wantErr.Error())
-		for _, l := range *logs {
-			if strings.Contains(l, "<nil>") {
-				t.Errorf("로그에 <nil> 이 찍히면 안 됨: %q", l)
-			}
-		}
+		thenNoLogContaining(t, *logs, "<nil>")
 	})
 
 	Scenario(t, "GIVEN mounts.json과 백업 둘 다 JSON이 깨짐 WHEN 로드 THEN 백업 쪽 실제 JSON 오류도 로그에 담긴다 (부정 케이스)", func(t *testing.T) {
@@ -142,21 +184,56 @@ func TestLoad(t *testing.T) {
 		thenLogged(t, *logs, "ERROR", "mounts.json.bak 도 손상됨: "+wantErr.Error())
 	})
 
-	Scenario(t, "GIVEN mounts.json을 읽을 수 없음(디렉터리) WHEN 로드 THEN 읽기 실패 오류가 로그에 담긴다 (부정 케이스)", func(t *testing.T) {
+	Scenario(t, "GIVEN mounts.json은 깨졌고 백업은 정상 WHEN 로드 THEN 백업 내용으로 복구하고 원본의 실제 JSON 오류를 로그에 남긴다", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.Mkdir(filepath.Join(dir, "mounts.json"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		givenExistingFile(t, filepath.Join(dir, "mounts.json"), "{bad")
+		givenExistingFile(t, filepath.Join(dir, "mounts.json.bak"), `{"mounts":[{"remote":"backup-ok"}]}`)
+		s, logs := givenStoreWithLog(dir)
+
+		cfg, err := whenLoaded(s)
+		thenNoError(t, err)
+		thenMountCount(t, cfg, 1)
+		wantErr := json.Unmarshal([]byte("{bad"), &Config{})
+		thenLogged(t, *logs, "ERROR", "mounts.json 파싱 실패: "+wantErr.Error())
+		thenLogged(t, *logs, "INFO", "mounts.json.bak 으로 자동 복구 완료")
+		thenNoLogContaining(t, *logs, "<nil>")
+	})
+
+	Scenario(t, "GIVEN mounts.json은 깨졌고 백업 파일이 없음 WHEN 로드 THEN 백업 관련 로그는 남기지 않는다", func(t *testing.T) {
+		dir := t.TempDir()
+		givenExistingFile(t, filepath.Join(dir, "mounts.json"), "{bad")
 		s, logs := givenStoreWithLog(dir)
 
 		_, err := whenLoaded(s)
 		thenNoError(t, err)
-		thenLogged(t, *logs, "ERROR", "mounts.json")
-		for _, l := range *logs {
-			if strings.Contains(l, "<nil>") {
-				t.Errorf("로그에 <nil> 이 찍히면 안 됨: %q", l)
-			}
-		}
+		thenNoLogContaining(t, *logs, "mounts.json.bak")
+	})
+
+	Scenario(t, "GIVEN mounts.json을 읽을 수 없음(디렉터리)이고 백업 없음 WHEN 로드 THEN 원본을 그대로 두고 기본값과 실제 읽기 오류를 돌려준다 (부정 케이스)", func(t *testing.T) {
+		dir := t.TempDir()
+		path := givenUnreadableConfig(t, dir)
+		s, logs := givenStoreWithLog(dir)
+
+		cfg, err := whenLoaded(s)
+		thenErrorContains(t, err, path)
+		thenMountCount(t, cfg, 0)
+		thenStillDirectory(t, path)
+		thenNoCorruptedCopy(t, dir)
+		thenNoLogContaining(t, *logs, "<nil>")
+	})
+
+	Scenario(t, "GIVEN mounts.json을 읽을 수 없고 백업은 정상 WHEN 로드 THEN 백업 내용으로 시작하되 원본을 덮어쓰지 않고 오류를 돌려준다", func(t *testing.T) {
+		dir := t.TempDir()
+		path := givenUnreadableConfig(t, dir)
+		givenExistingFile(t, filepath.Join(dir, "mounts.json.bak"), `{"mounts":[{"remote":"backup-ok"}]}`)
+		s, logs := givenStoreWithLog(dir)
+
+		cfg, err := whenLoaded(s)
+		thenErrorContains(t, err, path)
+		thenMountCount(t, cfg, 1)
+		thenStillDirectory(t, path)
+		thenNoCorruptedCopy(t, dir)
+		thenLogged(t, *logs, "INFO", "mounts.json.bak 설정으로 시작함")
 	})
 
 	Scenario(t, "GIVEN 정상적인 mounts.json (mounts 키 존재) WHEN 로드 THEN 있는 그대로 파싱된다", func(t *testing.T) {
