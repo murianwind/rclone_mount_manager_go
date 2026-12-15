@@ -18,6 +18,12 @@ import (
 // listed there and matches.
 const SHA256SumsAssetName = "SHA256SUMS"
 
+// maxSHA256SumsBytes caps the checksum file download. A listing is a few
+// lines (wiserain's has 33, about 3KB), so 1MB is far more than enough
+// and keeps it from sharing the release zip's much larger limit. It's a
+// var (not a const) only so tests can lower it.
+var maxSHA256SumsBytes int64 = 1 << 20
+
 // parseSHA256Sums reads a sha256sum listing into a file name → lower-case
 // hex hash map. It accepts text mode ("hash  name") and binary mode
 // ("hash *name") lines and skips blank lines. Any other line, or a name
@@ -92,7 +98,7 @@ func downloadVerified(client *http.Client, url, sumsURL, name string) ([]byte, e
 	if sumsURL == "" {
 		return nil, errors.New("the release has no " + SHA256SumsAssetName + " file, so the download can't be verified")
 	}
-	sums, err := httpGetBytes(client, sumsURL)
+	sums, err := httpGetBytesLimited(client, sumsURL, maxSHA256SumsBytes)
 	if err != nil {
 		return nil, fmt.Errorf("could not download %s: %w", SHA256SumsAssetName, err)
 	}

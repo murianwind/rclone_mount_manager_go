@@ -133,6 +133,12 @@ func isZipEntryNamed(f *zip.File, name string) bool {
 }
 
 func httpGetBytes(client *http.Client, url string) ([]byte, error) {
+	return httpGetBytesLimited(client, url, maxDownloadBytes)
+}
+
+// httpGetBytesLimited is httpGetBytes with its own size limit, for
+// downloads that should be much smaller than a release zip.
+func httpGetBytesLimited(client *http.Client, url string, limit int64) ([]byte, error) {
 	if client == nil {
 		client = defaultDownloadClient
 	}
@@ -144,10 +150,10 @@ func httpGetBytes(client *http.Client, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url)
 	}
-	if resp.ContentLength > maxDownloadBytes {
-		return nil, fmt.Errorf("download from %s is too large (%d bytes, limit %d)", url, resp.ContentLength, maxDownloadBytes)
+	if resp.ContentLength > limit {
+		return nil, fmt.Errorf("download from %s is too large (%d bytes, limit %d)", url, resp.ContentLength, limit)
 	}
-	return readAllLimited(resp.Body, maxDownloadBytes, url)
+	return readAllLimited(resp.Body, limit, url)
 }
 
 // readAllLimited reads r to the end like io.ReadAll, but fails once more

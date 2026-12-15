@@ -119,4 +119,5 @@ jobs:
           files: |
             RcloneManager.zip
             SHA256SUMS
+          fail_on_unmatched_files: true
           prerelease: ${{ env.PRERELEASE }}
