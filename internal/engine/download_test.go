@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -205,6 +206,79 @@ func TestExtractFileFromZipSkipsSymlink(t *testing.T) {
 
 		if _, err := extractFileFromZip(buf.Bytes(), "rclone.exe"); err == nil {
 			t.Errorf("심볼릭 링크 항목만 있으면 오류가 나야 함")
+		}
+	})
+}
+
+// withSizeLimit은 다운로드·압축 해제 상한을 테스트용 작은 값으로 잠시
+// 바꾼다 (실제 200MB를 만들지 않고 경계를 확인하기 위한 대역).
+func withSizeLimit(t *testing.T, limit int64) {
+	t.Helper()
+	origDownload, origExtract := maxDownloadBytes, maxExtractedBytes
+	maxDownloadBytes, maxExtractedBytes = limit, limit
+	t.Cleanup(func() { maxDownloadBytes, maxExtractedBytes = origDownload, origExtract })
+}
+
+func serveBytes(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDownloadSizeLimit(t *testing.T) {
+	Scenario(t, "GIVEN 응답 크기가 상한과 정확히 같음 WHEN 내려받기 THEN 그대로 받는다 (경계값)", func(t *testing.T) {
+		withSizeLimit(t, 16)
+		srv := serveBytes(t, bytes.Repeat([]byte("a"), 16))
+
+		got, err := httpGetBytes(srv.Client(), srv.URL)
+		thenNoError(t, err)
+		if len(got) != 16 {
+			t.Errorf("받은 크기 = %d, 기대값 16", len(got))
+		}
+	})
+
+	Scenario(t, "GIVEN 응답 크기가 상한보다 1바이트 큼 WHEN 내려받기 THEN 오류를 반환한다 (경계값/부정 케이스)", func(t *testing.T) {
+		withSizeLimit(t, 16)
+		srv := serveBytes(t, bytes.Repeat([]byte("a"), 17))
+
+		if _, err := httpGetBytes(srv.Client(), srv.URL); err == nil {
+			t.Errorf("상한을 넘는 응답은 오류가 나야 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 크기를 미리 알리지 않는(chunked) 응답이 상한보다 큼 WHEN 내려받기 THEN 읽는 도중 오류를 반환한다 (부정 케이스)", func(t *testing.T) {
+		withSizeLimit(t, 16)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.(http.Flusher).Flush() // 헤더를 먼저 보내 Content-Length 없이 chunked로 보낸다
+			w.Write(bytes.Repeat([]byte("a"), 17))
+		}))
+		t.Cleanup(srv.Close)
+
+		if _, err := httpGetBytes(srv.Client(), srv.URL); err == nil {
+			t.Errorf("크기를 미리 알리지 않아도 상한을 넘으면 오류가 나야 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 압축을 풀면 상한과 정확히 같은 파일 WHEN 추출 THEN 그대로 꺼낸다 (경계값)", func(t *testing.T) {
+		withSizeLimit(t, 1024)
+		data := buildZip(t, zipEntry{"rclone.exe", strings.Repeat("a", 1024)})
+
+		got, err := extractFileFromZip(data, "rclone.exe")
+		thenNoError(t, err)
+		if len(got) != 1024 {
+			t.Errorf("추출 크기 = %d, 기대값 1024", len(got))
+		}
+	})
+
+	Scenario(t, "GIVEN 압축을 풀면 상한보다 큰 파일(압축 폭탄) WHEN 추출 THEN 오류를 반환한다 (경계값/부정 케이스)", func(t *testing.T) {
+		withSizeLimit(t, 1024)
+		data := buildZip(t, zipEntry{"rclone.exe", strings.Repeat("a", 1025)})
+
+		if _, err := extractFileFromZip(data, "rclone.exe"); err == nil {
+			t.Errorf("풀린 크기가 상한을 넘으면 오류가 나야 함")
 		}
 	})
 }

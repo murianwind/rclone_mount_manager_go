@@ -19,6 +19,17 @@ import (
 // generous for a few-MB exe/zip even on a slow connection.
 var defaultDownloadClient = &http.Client{Timeout: 2 * time.Minute}
 
+// maxDownloadBytes / maxExtractedBytes cap how much a release download
+// and the exe unpacked from it may take in memory, so an oversized
+// response or a zip bomb fails with an error instead of exhausting RAM.
+// 200MB is more than twice today's rclone.exe (about 87MB unpacked,
+// 33MB zipped, in the v1.76.0-341 Windows release). They're vars
+// (not consts) only so tests can lower them.
+var (
+	maxDownloadBytes  int64 = 200 << 20
+	maxExtractedBytes int64 = 200 << 20
+)
+
 // Download status values mirror download_rclone()'s return convention
 // (True / "manual" / error string), just as Go constants + an error
 // instead of Python's mixed-type return.
@@ -88,12 +99,15 @@ func extractFileFromZip(data []byte, name string) ([]byte, error) {
 		if !isZipEntryNamed(f, name) {
 			continue
 		}
+		if f.UncompressedSize64 > uint64(maxExtractedBytes) {
+			return nil, fmt.Errorf("%s in archive is too large (%d bytes, limit %d)", name, f.UncompressedSize64, maxExtractedBytes)
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return nil, err
 		}
 		defer rc.Close()
-		return io.ReadAll(rc)
+		return readAllLimited(rc, maxExtractedBytes, name)
 	}
 	return nil, fmt.Errorf("%s not found in downloaded archive", name)
 }
@@ -120,5 +134,23 @@ func httpGetBytes(client *http.Client, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, url)
 	}
-	return io.ReadAll(resp.Body)
+	if resp.ContentLength > maxDownloadBytes {
+		return nil, fmt.Errorf("download from %s is too large (%d bytes, limit %d)", url, resp.ContentLength, maxDownloadBytes)
+	}
+	return readAllLimited(resp.Body, maxDownloadBytes, url)
+}
+
+// readAllLimited reads r to the end like io.ReadAll, but fails once more
+// than limit bytes arrive. It reads one byte past the limit so that a
+// stream exactly at the limit still succeeds. what names the source in
+// the error message.
+func readAllLimited(r io.Reader, limit int64, what string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s exceeds the size limit of %d bytes", what, limit)
+	}
+	return data, nil
 }
