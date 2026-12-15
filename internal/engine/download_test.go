@@ -113,3 +113,75 @@ func TestDownloadRclone(t *testing.T) {
 		}
 	})
 }
+
+// zipEntry는 테스트용 zip에 넣을 항목 하나다. 이름이 "/"로 끝나면
+// 디렉터리 항목으로 만든다.
+type zipEntry struct {
+	name    string
+	content string
+}
+
+func buildZip(t *testing.T, entries ...zipEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		w, err := zw.Create(e.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractFileFromZip(t *testing.T) {
+	Scenario(t, "GIVEN 이름이 rclone.exe로 끝나는 다른 파일이 진짜 rclone.exe보다 앞에 있음 WHEN 추출 THEN 파일 이름이 정확히 같은 항목을 고른다 (부정 케이스)", func(t *testing.T) {
+		data := buildZip(t,
+			zipEntry{"rclone-v1.65.0-windows-amd64/xrclone.exe", "decoy"},
+			zipEntry{"rclone-v1.65.0-windows-amd64/rclone.exe", "real"},
+		)
+
+		got, err := extractFileFromZip(data, "rclone.exe")
+		thenNoError(t, err)
+		if string(got) != "real" {
+			t.Errorf("추출 내용 = %q, 기대값 %q", got, "real")
+		}
+	})
+
+	Scenario(t, "GIVEN 이름이 rclone.exe로 끝나기만 하는 파일만 있음 WHEN 추출 THEN 오류를 반환한다 (부정 케이스)", func(t *testing.T) {
+		data := buildZip(t, zipEntry{"dir/xrclone.exe", "decoy"})
+
+		if _, err := extractFileFromZip(data, "rclone.exe"); err == nil {
+			t.Errorf("이름이 정확히 같은 파일이 없으면 오류가 나야 함")
+		}
+	})
+
+	Scenario(t, "GIVEN rclone.exe라는 이름의 디렉터리 항목이 파일보다 앞에 있음 WHEN 추출 THEN 디렉터리는 건너뛰고 일반 파일을 고른다 (부정 케이스)", func(t *testing.T) {
+		data := buildZip(t,
+			zipEntry{"rclone.exe/", ""},
+			zipEntry{"bin/rclone.exe", "real"},
+		)
+
+		got, err := extractFileFromZip(data, "rclone.exe")
+		thenNoError(t, err)
+		if string(got) != "real" {
+			t.Errorf("추출 내용 = %q, 기대값 %q", got, "real")
+		}
+	})
+
+	Scenario(t, "GIVEN Windows 구분자(\\)로 경로를 적은 zip WHEN 추출 THEN 마지막 이름으로 비교해 고른다", func(t *testing.T) {
+		data := buildZip(t, zipEntry{`rclone-v1.65.0-windows-amd64\rclone.exe`, "real"})
+
+		got, err := extractFileFromZip(data, "rclone.exe")
+		thenNoError(t, err)
+		if string(got) != "real" {
+			t.Errorf("추출 내용 = %q, 기대값 %q", got, "real")
+		}
+	})
+}
