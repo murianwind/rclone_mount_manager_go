@@ -97,12 +97,13 @@ func (t *backoffTracker) resetAll() {
 	t.state = nil
 }
 
-// mountsDueForAutoMount picks which auto-mount entries may be attempted
-// right now: AutoMount is on and the mount isn't waiting out a backoff.
-func mountsDueForAutoMount(mounts []engine.Mount, t *backoffTracker, now time.Time) []engine.Mount {
+// mountsDueForAutoMount picks which entries may be auto-mounted right now:
+// the policy wants the mount (see autoMountPolicy) and it isn't waiting
+// out a backoff.
+func mountsDueForAutoMount(mounts []engine.Mount, policy autoMountPolicy, t *backoffTracker, now time.Time) []engine.Mount {
 	due := make([]engine.Mount, 0, len(mounts))
 	for _, m := range mounts {
-		if m.AutoMount && !t.shouldSkip(m.ID, now) {
+		if policy.wants(m) && !t.shouldSkip(m.ID, now) {
 			due = append(due, m)
 		}
 	}

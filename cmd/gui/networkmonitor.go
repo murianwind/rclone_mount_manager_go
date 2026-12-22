@@ -41,7 +41,9 @@ func (rm *rcloneManager) setOfflineSince(t time.Time) {
 	rm.offlineMu.Unlock()
 }
 
-// autoMountAll starts every mount flagged AutoMount. The network monitor owns
+// autoMountAll starts every mount the auto-mount policy wants (see
+// automount.go: the "시작 시 자동 마운트" option, the mount's own "자동"
+// box, the reconnect set and manual stops). The network monitor owns
 // the initial connectivity transition as well as later reconnects, so there
 // is exactly one startup trigger for this operation.
 //
@@ -56,14 +58,18 @@ func (rm *rcloneManager) autoMountAll() {
 	if rm.isUpdatingRclone() {
 		return
 	}
-	for _, m := range mountsDueForAutoMount(rm.cfgSnapshot().Mounts, &rm.backoff, time.Now()) {
+	for _, m := range rm.dueForAutoMount(time.Now()) {
 		rm.mountWithOrigin(m, true)
 	}
 }
 
 // unmountAllOnDisconnect unmounts every currently-active mount — regardless
 // of its AutoMount flag — since a mount whose remote just went unreachable
-// can hang the drive if left alone.
+// can hang the drive if left alone. The IDs it stops join the reconnect
+// set, which is what a reconnect brings back when "시작 시 자동 마운트" is
+// off. They are added, not swapped in: a mount still waiting to come back
+// from an earlier drop must not be forgotten by a second drop. These stops are the app's, not the user's, so they are not
+// recorded as manual stops.
 func (rm *rcloneManager) unmountAllOnDisconnect() {
 	rm.activeMu.Lock()
 	ids := make([]string, 0, len(rm.active))
@@ -71,6 +77,7 @@ func (rm *rcloneManager) unmountAllOnDisconnect() {
 		ids = append(ids, id)
 	}
 	rm.activeMu.Unlock()
+	rm.reconnect.addAll(ids)
 
 	for _, id := range ids {
 		rm.unmount(id)

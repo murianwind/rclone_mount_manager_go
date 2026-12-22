@@ -108,6 +108,10 @@ type rcloneManager struct {
 	scheduleSkipMu sync.Mutex
 	scheduleSkip   map[string]bool
 
+	// userStopped/reconnect feed the auto-mount policy — see automount.go.
+	userStopped idSet
+	reconnect   idSet
+
 	// backoff throttles automatic (re)mount attempts for mounts that keep
 	// failing — see automountbackoff.go.
 	backoff backoffTracker

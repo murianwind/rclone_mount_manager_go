@@ -149,7 +149,7 @@ func TestMountsDueForAutoMount(t *testing.T) {
 	Scenario(t, "GIVEN 자동 마운트 2개 중 b가 백오프 대기 중 WHEN 대상 선별 THEN a만 나온다", func(t *testing.T) {
 		var tr backoffTracker
 		tr.recordExit("b", true, 0, t0)
-		got := mountsDueForAutoMount(mounts, &tr, t0)
+		got := mountsDueForAutoMount(mounts, autoMountPolicy{startupAutoMount: true}, &tr, t0)
 		if len(got) != 1 || got[0].ID != "a" {
 			t.Errorf("a만 나와야 하는데 %+v", got)
 		}
@@ -158,7 +158,7 @@ func TestMountsDueForAutoMount(t *testing.T) {
 	// 부정 케이스: 자동 마운트가 꺼진 마운트는 백오프와 무관하게 절대 대상이 아니다.
 	Scenario(t, "GIVEN 자동 마운트가 꺼진 마운트 WHEN 대상 선별 THEN 포함되지 않는다 (부정 케이스)", func(t *testing.T) {
 		var tr backoffTracker
-		for _, m := range mountsDueForAutoMount(mounts, &tr, t0) {
+		for _, m := range mountsDueForAutoMount(mounts, autoMountPolicy{startupAutoMount: true}, &tr, t0) {
 			if m.ID == "c" {
 				t.Errorf("자동 마운트가 꺼진 c가 포함됨")
 			}
@@ -168,7 +168,7 @@ func TestMountsDueForAutoMount(t *testing.T) {
 	Scenario(t, "GIVEN 대기 시간이 지남 WHEN 대상 선별 THEN 다시 포함된다", func(t *testing.T) {
 		var tr backoffTracker
 		tr.recordExit("b", true, 0, t0)
-		got := mountsDueForAutoMount(mounts, &tr, t0.Add(autoMountBackoffBase))
+		got := mountsDueForAutoMount(mounts, autoMountPolicy{startupAutoMount: true}, &tr, t0.Add(autoMountBackoffBase))
 		if len(got) != 2 {
 			t.Errorf("a,b 둘 다 나와야 하는데 %+v", got)
 		}
