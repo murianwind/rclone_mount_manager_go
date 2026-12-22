@@ -64,6 +64,11 @@ type rcloneManager struct {
 
 	activeMu sync.Mutex
 	active   map[string]*runningMount
+	// mountHolds counts reasons no new rclone may start right now (app
+	// quitting, app update, rclone update) — see holdMounts. Guarded by
+	// activeMu so the check and the reservation in mountWithOrigin are one
+	// step: a mount can't slip in after unmountAllAndWait collected its IDs.
+	mountHolds int
 
 	// offlineMu guards offlineSince — when connectivity was last observed
 	// down (zero value = currently believed connected). Used to suppress
@@ -121,6 +126,25 @@ type rcloneManager struct {
 }
 
 func (rm *rcloneManager) isUpdatingRclone() bool { return rm.updatingRclone.Load() }
+
+// holdMounts stops every path (button, tray, auto-mount, schedule, stale
+// retry) from starting a new rclone until the returned release is called.
+// Quitting, the app update and the rclone update take a hold before they
+// stop the running mounts, so nothing restarts behind their back. release
+// is safe to call more than once.
+func (rm *rcloneManager) holdMounts() (release func()) {
+	rm.activeMu.Lock()
+	rm.mountHolds++
+	rm.activeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rm.activeMu.Lock()
+			rm.mountHolds--
+			rm.activeMu.Unlock()
+		})
+	}
+}
 
 // cfgSnapshot returns a copy of rm.cfg safe to read from any goroutine —
 // the Mounts/Remotes slices are cloned, not shared, so the caller can

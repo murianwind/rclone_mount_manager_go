@@ -80,3 +80,48 @@ func TestMainStartupOrder(t *testing.T) {
 		}
 	})
 }
+
+// TestMainSingleInstanceFirst: 중복 실행 검사가 다른 어떤 정리 작업보다 먼저이고,
+// 관계없는 rclone까지 끝내던 시작 시 일괄 종료는 다시 들어오지 않는다 (#22).
+func TestMainSingleInstanceFirst(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "main.go", nil, 0)
+	if err != nil {
+		t.Fatalf("main.go 파싱 실패: %v", err)
+	}
+	var mainFn *ast.FuncDecl
+	for _, d := range file.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "main" {
+			mainFn = fd
+		}
+	}
+	firstPos := map[string]token.Pos{}
+	ast.Inspect(mainFn.Body, func(n ast.Node) bool {
+		if ce, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := ce.Fun.(*ast.SelectorExpr); ok {
+				if _, seen := firstPos[sel.Sel.Name]; !seen {
+					firstPos[sel.Sel.Name] = ce.Pos()
+				}
+			}
+		}
+		return true
+	})
+
+	Scenario(t, "GIVEN main.go WHEN 시작 순서를 검사 THEN AcquireSingleInstance가 이전 exe 정리·로그 리다이렉트보다 먼저다", func(t *testing.T) {
+		acquire, ok := firstPos["AcquireSingleInstance"]
+		if !ok {
+			t.Fatal("main()이 AcquireSingleInstance를 부르지 않음")
+		}
+		for _, later := range []string{"CleanupPreviousExe", "Executable", "NewWithID"} {
+			if p, ok := firstPos[later]; ok && p < acquire {
+				t.Errorf("%s가 중복 실행 검사보다 먼저 호출됨", later)
+			}
+		}
+	})
+
+	Scenario(t, "GIVEN main.go WHEN 호출을 검사 THEN 모든 rclone.exe를 끝내는 KillOrphanedRclone을 부르지 않는다 (부정 케이스)", func(t *testing.T) {
+		if _, ok := firstPos["KillOrphanedRclone"]; ok {
+			t.Error("시작 시 모든 rclone.exe를 끝내는 호출이 남아 있음")
+		}
+	})
+}

@@ -125,7 +125,11 @@ type fakeUpdateSteps struct {
 
 func (f *fakeUpdateSteps) steps() updateSteps {
 	return updateSteps{
-		swap:    func() error { f.calls = append(f.calls, "swap"); return f.swapErr },
+		swap: func() error { f.calls = append(f.calls, "swap"); return f.swapErr },
+		hold: func() func() {
+			f.calls = append(f.calls, "hold")
+			return func() { f.calls = append(f.calls, "release") }
+		},
 		active:  func() []engine.Mount { f.calls = append(f.calls, "active"); return f.mounts },
 		unmount: func() { f.calls = append(f.calls, "unmount") },
 		launch:  func() error { f.calls = append(f.calls, "launch"); return f.launchErr },
@@ -141,7 +145,7 @@ func TestApplyDownloadedUpdate(t *testing.T) {
 		if err := applyDownloadedUpdate(f.steps()); err != nil {
 			t.Fatalf("예상치 못한 오류: %v", err)
 		}
-		thenCalls(t, f.calls, "swap", "active", "unmount", "launch")
+		thenCalls(t, f.calls, "swap", "hold", "active", "unmount", "launch")
 	})
 
 	Scenario(t, "GIVEN 켜진 마운트가 없음 WHEN 업데이트 적용 THEN 마운트 해제 없이 교체하고 실행한다", func(t *testing.T) {
@@ -149,7 +153,7 @@ func TestApplyDownloadedUpdate(t *testing.T) {
 		if err := applyDownloadedUpdate(f.steps()); err != nil {
 			t.Fatalf("예상치 못한 오류: %v", err)
 		}
-		thenCalls(t, f.calls, "swap", "active", "launch")
+		thenCalls(t, f.calls, "swap", "hold", "active", "launch")
 	})
 
 	// 이슈 #4: 교체가 실패하면 마운트를 건드리지 않아야 한다.
@@ -167,7 +171,7 @@ func TestApplyDownloadedUpdate(t *testing.T) {
 		if err := applyDownloadedUpdate(f.steps()); !errors.Is(err, f.launchErr) {
 			t.Fatalf("실행 오류를 그대로 돌려줘야 함, got %v", err)
 		}
-		thenCalls(t, f.calls, "swap", "active", "unmount", "launch", "remount:a", "remount:b")
+		thenCalls(t, f.calls, "swap", "hold", "active", "unmount", "launch", "release", "remount:a", "remount:b")
 	})
 }
 

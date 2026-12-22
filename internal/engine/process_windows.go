@@ -3,9 +3,12 @@
 package engine
 
 import (
+	"errors"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -77,28 +80,95 @@ func SignalGracefulStop(pid int) error {
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
 }
 
-// KillOrphanedRclone force-kills every currently running rclone.exe
-// process. Meant to be called once at app startup, before the first
-// auto-mount attempt: if a previous session vanished (crashed, got
-// killed by Windows, etc.) without cleanly unmounting, its rclone.exe can
-// keep running on its own — Windows doesn't tie a child process's
-// lifetime to its parent's — and permanently blocks this session from
-// remounting the same drive letter no matter how many times we retry
-// waiting for it to go away on its own (see staleretry.go, which only
-// helps with genuinely transient WinFsp cleanup timing, not an actually
-// still-running conflicting process).
-//
-// Exit code 128 means taskkill found nothing to kill — the common,
-// expected case on a normal startup — and is not treated as an error.
-func KillOrphanedRclone() error {
-	cmd := exec.Command("taskkill", "/F", "/IM", "rclone.exe", "/T")
-	ConfigureBackgroundProcess(cmd)
-	err := cmd.Run()
-	if err == nil {
-		return nil
-	}
-	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 128 {
-		return nil
-	}
-	return err
+// isFileInUse reports whether err means Windows refused to replace a file
+// because a running process still has it open (a mounted rclone.exe).
+func isFileInUse(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION)
 }
+
+var (
+	appJobOnce sync.Once
+	appJob     windows.Handle
+	appJobErr  error
+)
+
+// appJobObject returns a job object, created once per app process, whose
+// processes Windows kills as soon as the app's last handle to it closes —
+// which happens however the app ends, a crash included.
+func appJobObject() (windows.Handle, error) {
+	appJobOnce.Do(func() {
+		job, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			appJobErr = err
+			return
+		}
+		info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		if _, err := windows.SetInformationJobObject(job,
+			windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&info)),
+			uint32(unsafe.Sizeof(info))); err != nil {
+			_ = windows.CloseHandle(job)
+			appJobErr = err
+			return
+		}
+		appJob = job
+	})
+	return appJob, appJobErr
+}
+
+// TieProcessToApp puts a process this app just started into the app's job
+// object, so it can never outlive the app: if the app crashes or is
+// killed, Windows ends the rclone.exe it started (and only those), and its
+// WinFsp drive goes away with it. This replaces killing every rclone.exe
+// on the machine at startup, which also stopped rclone jobs the user runs
+// on their own.
+func TieProcessToApp(pid int) error {
+	job, err := appJobObject()
+	if err != nil {
+		return err
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	return windows.AssignProcessToJobObject(job, h)
+}
+
+// AcquireSingleInstance claims the machine-wide (per user session) "app is
+// running" marker named name. If another instance holds it, it retries
+// until wait runs out — a self-update starts the new exe a moment before
+// the old one quits — and then returns ErrAlreadyRunning. The marker is
+// a named event held open for the life of the process, so it is released
+// however the process ends and, unlike a mutex, is not tied to one OS
+// thread.
+func AcquireSingleInstance(name string, wait time.Duration) error {
+	namePtr, err := windows.UTF16PtrFromString(`Local\` + name)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		h, err := windows.CreateEvent(nil, 1, 0, namePtr)
+		if err == nil {
+			singleInstanceHandle = h // keep open until the process exits
+			return nil
+		}
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return ErrAlreadyRunning
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// singleInstanceHandle keeps AcquireSingleInstance's event open.
+var singleInstanceHandle windows.Handle

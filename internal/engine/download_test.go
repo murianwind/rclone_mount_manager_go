@@ -3,12 +3,14 @@ package engine
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,11 +76,7 @@ func TestDownloadRclone(t *testing.T) {
 		srv := givenVerifiedRcloneRelease(t, zipData)
 
 		destDir := t.TempDir()
-		// rclone.exe 자리에 디렉터리를 만들어, "지금은 교체 불가"
-		// 상황을 OS/사용자 권한과 무관하게 재현한다.
-		if err := os.Mkdir(filepath.Join(destDir, "rclone.exe"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		givenRcloneExeInUse(t, destDir)
 
 		status, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
 		thenNoError(t, err)
@@ -107,6 +105,100 @@ func TestDownloadRclone(t *testing.T) {
 		if _, err := DownloadRclone(srv.Client(), t.TempDir(), "1.65.0"); err == nil {
 			t.Errorf("zip에 rclone.exe가 없으면 오류가 나야 함")
 		}
+	})
+}
+
+// givenRcloneExeInUse는 destDir/rclone.exe를 바꾸려는 rename이 Windows의
+// "실행 중인 파일" 거부처럼 실패하게 만든다(다른 이름으로의 rename은 그대로 된다).
+func givenRcloneExeInUse(t *testing.T, destDir string) {
+	t.Helper()
+	locked := filepath.Join(destDir, "rclone.exe")
+	orig := renameFile
+	renameFile = func(from, to string) error {
+		if to == locked {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.ETXTBSY}
+		}
+		return orig(from, to)
+	}
+	t.Cleanup(func() { renameFile = orig })
+}
+
+func thenOnlyFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("폴더 내용 = %v, 기대값 %v", got, want)
+	}
+}
+
+func TestInstallRcloneExe(t *testing.T) {
+	Scenario(t, "GIVEN 기존 rclone.exe WHEN 새 exe 설치 THEN 내용이 바뀌고 임시 파일이 남지 않는다", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "rclone.exe")
+		_ = os.WriteFile(target, []byte("old"), 0o755)
+
+		status, err := InstallRcloneExe(dir, []byte("new"))
+
+		thenNoError(t, err)
+		if status != DownloadStatusInstalled {
+			t.Errorf("상태 = %q", status)
+		}
+		if data, _ := os.ReadFile(target); string(data) != "new" {
+			t.Errorf("rclone.exe 내용 = %q", data)
+		}
+		thenOnlyFiles(t, dir, "rclone.exe")
+	})
+
+	Scenario(t, "GIVEN 교체가 잠김이 아닌 이유로 실패함 WHEN 설치 THEN 그 오류를 돌려주고 기존 rclone.exe는 그대로이며 rclone_new.exe도 만들지 않는다 (#23 회귀 테스트)", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "rclone.exe")
+		_ = os.WriteFile(target, []byte("old"), 0o755)
+		diskFull := errors.New("disk full")
+		orig := renameFile
+		renameFile = func(from, to string) error { return diskFull }
+		t.Cleanup(func() { renameFile = orig })
+
+		status, err := InstallRcloneExe(dir, []byte("new"))
+
+		if !errors.Is(err, diskFull) || status != "" {
+			t.Fatalf("오류를 그대로 돌려줘야 함: status=%q err=%v", status, err)
+		}
+		if data, _ := os.ReadFile(target); string(data) != "old" {
+			t.Errorf("기존 rclone.exe가 바뀜: %q", data)
+		}
+		thenOnlyFiles(t, dir, "rclone.exe")
+	})
+
+	Scenario(t, "GIVEN 설치 폴더가 없음 WHEN 설치 THEN 수동 교체가 아니라 오류를 돌려준다 (부정 케이스)", func(t *testing.T) {
+		status, err := InstallRcloneExe(filepath.Join(t.TempDir(), "gone"), []byte("new"))
+		if err == nil || status == DownloadStatusManual {
+			t.Fatalf("없는 폴더는 오류여야 함: status=%q err=%v", status, err)
+		}
+	})
+
+	Scenario(t, "GIVEN rclone.exe가 실행 중이라 교체가 거부됨 WHEN 설치 THEN 기존 rclone.exe는 그대로 두고 rclone_new.exe로 저장한다", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "rclone.exe")
+		_ = os.WriteFile(target, []byte("old"), 0o755)
+		givenRcloneExeInUse(t, dir)
+
+		status, err := InstallRcloneExe(dir, []byte("new"))
+
+		thenNoError(t, err)
+		if status != DownloadStatusManual {
+			t.Errorf("상태 = %q", status)
+		}
+		if data, _ := os.ReadFile(target); string(data) != "old" {
+			t.Errorf("기존 rclone.exe가 바뀜: %q", data)
+		}
+		thenOnlyFiles(t, dir, "rclone.exe", "rclone_new.exe")
 	})
 }
 
