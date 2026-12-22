@@ -91,8 +91,8 @@ const reconnectStableRun = 5 * time.Minute
 // forgetReconnectAfterExit drops id from the reconnect set when its process
 // ended on its own after a clean exit or a stable run: the reconnect it
 // was kept for has happened. An earlier failure keeps the entry so the
-// next poll retries, and a stop we asked for (a disconnect, an update)
-// keeps it because that stop is exactly what the set remembers.
+// next poll retries. The caller skips this for a stop we asked for (a
+// disconnect, an update), which rclone may end with code 0.
 func (rm *rcloneManager) forgetReconnectAfterExit(id string, kind exitKind, ranFor time.Duration) {
 	switch {
 	case kind == exitClean:

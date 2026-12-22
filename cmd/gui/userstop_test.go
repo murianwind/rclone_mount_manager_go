@@ -247,6 +247,18 @@ func TestReconnectSetLimits(t *testing.T) {
 		}
 	})
 
+	Scenario(t, "GIVEN 옵션 꺼짐, 끊김으로 앱이 m을 해제함 WHEN rclone이 종료 코드 0으로 끝남 THEN m은 재연결 대상으로 남는다", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+
+		rm.recordAutoMountOutcome("m", exitClean, mountExit{stoppedByUs: true, ranFor: time.Hour})
+
+		if !rm.reconnect.snapshot()["m"] {
+			t.Fatalf("요청한 종료가 코드 0으로 끝나자 재연결 목록에서 빠짐")
+		}
+	})
+
 	Scenario(t, "GIVEN 일정 구간 안에서 직접 해제한 일정 마운트 WHEN 사용자가 직접 다시 마운트 THEN 건너뛰기 기록이 지워진다", func(t *testing.T) {
 		if !engine.IsWithinSchedule(scheduled.Schedules, now) {
 			t.Skip("23:59 한 분 동안은 이 일정 밖이라 건너뜀")
