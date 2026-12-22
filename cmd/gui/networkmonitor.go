@@ -65,9 +65,10 @@ func (rm *rcloneManager) autoMountAll() {
 
 // unmountAllOnDisconnect unmounts every currently-active mount — regardless
 // of its AutoMount flag — since a mount whose remote just went unreachable
-// can hang the drive if left alone. The IDs it stops become the reconnect
+// can hang the drive if left alone. The IDs it stops join the reconnect
 // set, which is what a reconnect brings back when "시작 시 자동 마운트" is
-// off. These stops are the app's, not the user's, so they are not
+// off. They are added, not swapped in: a mount still waiting to come back
+// from an earlier drop must not be forgotten by a second drop. These stops are the app's, not the user's, so they are not
 // recorded as manual stops.
 func (rm *rcloneManager) unmountAllOnDisconnect() {
 	rm.activeMu.Lock()
@@ -76,7 +77,7 @@ func (rm *rcloneManager) unmountAllOnDisconnect() {
 		ids = append(ids, id)
 	}
 	rm.activeMu.Unlock()
-	rm.reconnect.replace(ids)
+	rm.reconnect.addAll(ids)
 
 	for _, id := range ids {
 		rm.unmount(id)

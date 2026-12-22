@@ -27,15 +27,16 @@ func (s *idSet) remove(id string) {
 	delete(s.ids, id)
 }
 
-// replace swaps the whole set for ids.
-func (s *idSet) replace(ids []string) {
-	next := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		next[id] = true
-	}
+// addAll adds every id in ids.
+func (s *idSet) addAll(ids []string) {
 	s.mu.Lock()
-	s.ids = next
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.ids == nil {
+		s.ids = map[string]bool{}
+	}
+	for _, id := range ids {
+		s.ids[id] = true
+	}
 }
 
 // snapshot returns a copy the caller may read without holding the lock.

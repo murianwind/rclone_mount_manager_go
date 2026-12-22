@@ -187,7 +187,7 @@ func TestReconnectSetLimits(t *testing.T) {
 		markRunning(rm, "m")
 		rm.unmountAllOnDisconnect()
 
-		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: autoMountStableRun})
+		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: reconnectStableRun})
 
 		if dueIDs(rm)["m"] {
 			t.Fatalf("안정 실행 후 종료한 m이 계속 재연결 대상으로 남음")
@@ -203,6 +203,35 @@ func TestReconnectSetLimits(t *testing.T) {
 
 		if !rm.reconnect.snapshot()["m"] {
 			t.Fatalf("재연결 직후 실패한 m이 목록에서 빠짐 — 재시도 못 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 옵션 꺼짐, 재연결 직후 m이 금방 실패해 재시도 대기 WHEN 다시 끊겼다가 연결 THEN m은 여전히 자동 마운트 대상이다", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+		rm.activeMu.Lock()
+		delete(rm.active, "m") // 재마운트가 금방 실패해 지금은 꺼져 있음
+		rm.activeMu.Unlock()
+		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: time.Second})
+		rm.backoff.resetAll() // 재연결 때 networkTick이 하는 일
+
+		rm.unmountAllOnDisconnect() // 두 번째 끊김: 지금 켜진 마운트는 없음
+
+		if !dueIDs(rm)["m"] {
+			t.Fatalf("두 번째 끊김 뒤 m이 재연결 대상에서 사라짐")
+		}
+	})
+
+	Scenario(t, "GIVEN 옵션 꺼짐, 재연결 직후 m WHEN 1분 뒤 실패(리모트에 아직 닿지 않음) THEN 다음 확인 때 다시 시도하도록 목록에 남는다", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+
+		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: time.Minute})
+
+		if !rm.reconnect.snapshot()["m"] {
+			t.Fatalf("1분 뒤 실패한 재연결을 안정 실행으로 보고 목록에서 뺌")
 		}
 	})
 

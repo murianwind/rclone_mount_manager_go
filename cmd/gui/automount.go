@@ -81,16 +81,23 @@ func (rm *rcloneManager) userUnmountAt(m engine.Mount, now time.Time) {
 	rm.unmount(m.ID)
 }
 
+// reconnectStableRun is how long a mount must have run before a failure
+// counts as a new problem rather than a reconnect that hasn't worked yet.
+// It is longer than autoMountStableRun because rclone can take over a
+// minute to give up when the remote is still unreachable (DNS or a VPN
+// not ready yet right after the network returns).
+const reconnectStableRun = 5 * time.Minute
+
 // forgetReconnectAfterExit drops id from the reconnect set when its process
 // ended on its own after a clean exit or a stable run: the reconnect it
-// was kept for has happened. A quick failure keeps the entry so the next
-// poll retries, and a stop we asked for (a disconnect, an update) keeps it
-// because that stop is exactly what the set remembers.
+// was kept for has happened. An earlier failure keeps the entry so the
+// next poll retries, and a stop we asked for (a disconnect, an update)
+// keeps it because that stop is exactly what the set remembers.
 func (rm *rcloneManager) forgetReconnectAfterExit(id string, kind exitKind, ranFor time.Duration) {
-	if kind == exitRequested {
-		return
-	}
-	if kind == exitClean || ranFor >= autoMountStableRun {
+	switch {
+	case kind == exitClean:
+		rm.reconnect.remove(id)
+	case kind == exitFailed && ranFor >= reconnectStableRun:
 		rm.reconnect.remove(id)
 	}
 }
