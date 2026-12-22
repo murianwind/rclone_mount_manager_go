@@ -77,7 +77,10 @@ func (rm *rcloneManager) checkRcloneUpdate(manual bool) {
 			if len(active) > 0 {
 				msg += "\n\n현재 마운트 중인 드라이브가 있습니다 — 업데이트 전 모두 해제하고, 완료 후 자동으로 다시 마운트합니다."
 			}
-			rm.showGated(rcloneUpdateOfferKey, func() dialog.Dialog {
+			if !shouldOffer(manual, &rm.rcloneInstalling) {
+				return
+			}
+			rm.showOffer(rcloneUpdateOfferKey, func() dialog.Dialog {
 				return dialog.NewConfirm("rclone 업데이트", msg, func(yes bool) {
 					if yes {
 						rm.installOrUpdateRclone(latest)

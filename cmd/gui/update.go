@@ -60,7 +60,10 @@ func (rm *rcloneManager) checkForUpdate(manual bool) {
 		fyne.Do(func() {
 			rm.appUpdateAvailable = true
 			rm.updateTrayTooltip()
-			rm.showGated(appUpdateOfferKey, func() dialog.Dialog {
+			if !shouldOffer(manual, &rm.appUpdating) {
+				return
+			}
+			rm.showOffer(appUpdateOfferKey, func() dialog.Dialog {
 				return rm.newUpdateConfirmDialog(rel.Version, rel.Body, func() {
 					rm.performUpdate(asset, sums)
 				})

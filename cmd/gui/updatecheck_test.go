@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	fynetest "fyne.io/fyne/v2/test"
 
@@ -55,9 +56,8 @@ func newWindowTestManager(t *testing.T) *rcloneManager {
 	dir := t.TempDir()
 	rm := newRcloneManager(dir, engine.RotatingLog{Path: filepath.Join(dir, "x.log"), MaxLines: 20}, app.NewWindow("test"))
 	rm.build()
-	// 테스트가 네트워크로 나가지 않게 두 확인을 진행 중으로 막아 둔다.
-	rm.appCheckBusy.Store(true)
-	rm.rcloneCheckBusy.Store(true)
+	// 테스트가 네트워크로 나가지 않게 확인 자체를 바꿔 둔다.
+	rm.quietChecks = func() {}
 	return rm
 }
 
@@ -70,6 +70,20 @@ func TestWindowShownFromTray(t *testing.T) {
 
 		if rm.windowHidden.Load() {
 			t.Fatal("돌아온 뒤에도 숨김 상태로 남음 — 창이 열린 채 트레이를 누를 때마다 확인하게 됨")
+		}
+	})
+
+	Scenario(t, "GIVEN 숨김 상태 WHEN 트레이에서 열기 THEN 확인을 1번 하고, 이미 열린 창에서 트레이를 다시 누르면 0번이다", func(t *testing.T) {
+		rm := newWindowTestManager(t)
+		checks := 0
+		rm.quietChecks = func() { checks++ }
+		rm.markWindowHidden()
+
+		rm.showFromTray()
+		rm.showFromTray()
+
+		if checks != 1 {
+			t.Fatalf("확인 횟수 = %d, 기대값 1", checks)
 		}
 	})
 
@@ -91,6 +105,37 @@ func TestWindowShownFromTray(t *testing.T) {
 
 		if !rm.windowHidden.Load() {
 			t.Fatal("창을 닫아 트레이로 보냈는데 숨김으로 기록되지 않음")
+		}
+	})
+}
+
+func TestUpdateOffers(t *testing.T) {
+	Scenario(t, "GIVEN 업데이트 알림이 열린 채 30분이 넘음 WHEN 다시 확인해 알림을 띄우려 함 THEN 두 번째 알림은 막힌다", func(t *testing.T) {
+		var g keyedGate // offerGate와 같은, 만료 없는 게이트
+		start := time.Now()
+		if !g.tryAcquireAt(appUpdateOfferKey, start) {
+			t.Fatal("첫 알림이 막힘")
+		}
+		if g.tryAcquireAt(appUpdateOfferKey, start.Add(dialogGateMaxHold+time.Hour)) {
+			t.Fatal("만료 시간이 지나자 같은 알림이 또 열림")
+		}
+	})
+
+	Scenario(t, "GIVEN 조용한 확인이 진행 중에 사용자가 업데이트를 시작함 WHEN 늦게 끝난 확인이 새 버전을 찾음 THEN 알림을 띄우지 않는다", func(t *testing.T) {
+		var updating atomic.Bool
+		updating.Store(true)
+		if shouldOffer(false, &updating) {
+			t.Fatal("업데이트 중인데 조용한 확인이 알림을 띄움")
+		}
+		if !shouldOffer(true, &updating) {
+			t.Fatal("수동 확인은 결과를 보여 줘야 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 새 관리자 WHEN 업데이트 알림 게이트를 봄 THEN 만료 없는 게이트다", func(t *testing.T) {
+		rm := newRcloneManager(t.TempDir(), engine.RotatingLog{}, nil)
+		if rm.offerGate.maxHold != 0 {
+			t.Fatalf("offerGate.maxHold = %v", rm.offerGate.maxHold)
 		}
 	})
 }

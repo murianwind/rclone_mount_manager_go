@@ -16,6 +16,10 @@ const (
 
 // checkUpdatesQuietly starts both background checks.
 func (rm *rcloneManager) checkUpdatesQuietly() {
+	if rm.quietChecks != nil {
+		rm.quietChecks()
+		return
+	}
 	rm.checkForUpdate(false)
 	rm.checkRcloneUpdate(false)
 }
@@ -48,4 +52,11 @@ func beginCheck(busy, updating *atomic.Bool, manual bool) (end func(), ok bool) 
 		return nil, false
 	}
 	return func() { busy.Store(false) }, true
+}
+
+// shouldOffer decides, when a check's result arrives, whether to show the
+// offer. A quiet check that started before the user accepted the same
+// update elsewhere must not show it again over the progress dialog.
+func shouldOffer(manual bool, updating *atomic.Bool) bool {
+	return manual || !updating.Load()
 }

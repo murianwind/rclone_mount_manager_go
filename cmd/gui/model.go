@@ -137,6 +137,10 @@ type rcloneManager struct {
 
 	// dialogGate keeps the same alert from stacking up — see dialoggate.go.
 	dialogGate keyedGate
+	// offerGate does the same for the update offers, without dialogGate's
+	// expiry: an offer left open while the window sits in the tray must
+	// still block the next check from stacking a second one on top.
+	offerGate keyedGate
 
 	// Background update checks — see updatecheck.go. windowHidden is true
 	// while the window sits in the tray; the *Busy flags stop a quiet
@@ -149,6 +153,9 @@ type rcloneManager struct {
 	rcloneCheckBusy  atomic.Bool
 	appUpdating      atomic.Bool // performUpdate is downloading/applying
 	rcloneInstalling atomic.Bool // installOrUpdateRclone is running
+
+	// quietChecks replaces checkUpdatesQuietly in tests (nil = real).
+	quietChecks func()
 }
 
 func (rm *rcloneManager) isUpdatingRclone() bool { return rm.updatingRclone.Load() }
