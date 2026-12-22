@@ -43,7 +43,7 @@ func ConfigureBackgroundProcess(cmd *exec.Cmd) {
 }
 
 // attachConsole attaches the current process to the console owned by pid.
-// x/sys/windows v0.30.0 does not expose AttachConsole/FreeConsole as package
+// x/sys/windows does not expose AttachConsole/FreeConsole as package
 // functions, so call the stable kernel32 exports directly.
 func attachConsole(pid uint32) error {
 	r1, _, e1 := procAttachConsole.Call(uintptr(pid))

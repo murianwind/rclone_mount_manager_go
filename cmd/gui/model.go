@@ -137,6 +137,18 @@ type rcloneManager struct {
 
 	// dialogGate keeps the same alert from stacking up — see dialoggate.go.
 	dialogGate keyedGate
+
+	// Background update checks — see updatecheck.go. windowHidden is true
+	// while the window sits in the tray; the *Busy flags stop a quiet
+	// check from starting while the previous one or an update of the same
+	// kind is still running; quiet checks also skip while an update of
+	// their kind is in progress, so accepting an offer can't bring the
+	// same offer back mid-download.
+	windowHidden     atomic.Bool
+	appCheckBusy     atomic.Bool
+	rcloneCheckBusy  atomic.Bool
+	appUpdating      atomic.Bool // performUpdate is downloading/applying
+	rcloneInstalling atomic.Bool // installOrUpdateRclone is running
 }
 
 func (rm *rcloneManager) isUpdatingRclone() bool { return rm.updatingRclone.Load() }
@@ -282,6 +294,9 @@ func (rm *rcloneManager) saveWindowSize() {
 // on a hidden window's canvas is itself invisible, so without this a
 // user running minimized-to-tray would never know anything went wrong.
 func (rm *rcloneManager) revealWindow() {
+	// Showing the window for our own dialog isn't the user bringing it
+	// back from the tray, so it must not start another update check.
+	rm.windowHidden.Store(false)
 	rm.win.Show()
 	rm.win.RequestFocus()
 }

@@ -19,6 +19,13 @@ func (rm *rcloneManager) setupTray(fyneApp fyne.App) {
 	// SetSystemTrayWindow gives left-click = show/hide the window (like a
 	// normal Windows tray icon), right-click = the menu below.
 	desk.SetSystemTrayWindow(rm.win)
+	// SetSystemTrayWindow replaces the window's close intercept with a
+	// plain Hide, so put ours back: it saves the window size and records
+	// that the window went to the tray (see updatecheck.go). Its tray
+	// left-click handler only calls Show, so replace that too, to run the
+	// update check when the window comes back.
+	rm.installCloseIntercept()
+	systray.SetOnTapped(func() { fyne.Do(rm.showFromTray) })
 	desk.SetSystemTrayIcon(appIcon)
 	desk.SetSystemTrayMenu(rm.buildTrayMenu())
 
@@ -29,6 +36,28 @@ func (rm *rcloneManager) setupTray(fyneApp fyne.App) {
 	// systray package, which Fyne already depends on.
 	rm.updateTrayTooltip()
 	rm.trayReady = true
+}
+
+// showFromTray shows the window from the tray (left-click or 열기) and,
+// when it was hidden, refreshes the version label and checks for updates.
+func (rm *rcloneManager) showFromTray() {
+	rm.win.Show()
+	rm.windowShownFromTray()
+}
+
+// installCloseIntercept makes the titlebar X hide the window to the tray
+// instead of quitting.
+func (rm *rcloneManager) installCloseIntercept() {
+	rm.win.SetCloseIntercept(func() { fyne.Do(rm.hideToTray) })
+}
+
+// hideToTray saves the window size and hides the window to the tray.
+func (rm *rcloneManager) hideToTray() {
+	rm.saveWindowSize()
+	rm.selectedRow = -1
+	rm.table.Refresh()
+	rm.win.Hide()
+	rm.markWindowHidden()
 }
 
 // updateTrayTooltip refreshes the tray icon's hover text to reflect a
@@ -70,10 +99,7 @@ func trayTooltipText(appUpdateAvailable, rcloneUpdateAvailable bool) string {
 func (rm *rcloneManager) buildTrayMenu() *fyne.Menu {
 	items := []*fyne.MenuItem{
 		fyne.NewMenuItem("🪟 열기", func() {
-			fyne.Do(func() {
-				rm.win.Show()
-				rm.refreshVersionLabel() // Python 버전의 on-focus 재확인에 대응
-			})
+			fyne.Do(rm.showFromTray)
 		}),
 		fyne.NewMenuItemSeparator(),
 	}
