@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2/dialog"
 	fynetest "fyne.io/fyne/v2/test"
 
 	"github.com/Murianwind/rclone-manager-go/internal/engine"
@@ -136,6 +137,39 @@ func TestUpdateOffers(t *testing.T) {
 		rm := newRcloneManager(t.TempDir(), engine.RotatingLog{}, nil)
 		if rm.offerGate.maxHold != 0 {
 			t.Fatalf("offerGate.maxHold = %v", rm.offerGate.maxHold)
+		}
+	})
+}
+
+func TestShowOfferUsesOfferGate(t *testing.T) {
+	Scenario(t, "GIVEN 업데이트 알림 키를 이미 잡고 있음 WHEN showOffer THEN 새 알림을 만들지 않는다", func(t *testing.T) {
+		rm := newWindowTestManager(t)
+		rm.offerGate.tryAcquire(appUpdateOfferKey)
+		built := 0
+
+		rm.showOffer(appUpdateOfferKey, func() dialog.Dialog { built++; return dialog.NewInformation("t", "m", rm.win) })
+
+		if built != 0 {
+			t.Fatal("이미 열린 알림이 있는데 또 만듦")
+		}
+	})
+
+	Scenario(t, "GIVEN showOffer로 띄운 알림 WHEN 닫은 뒤 같은 키로 다시 호출 THEN 새 알림이 뜬다", func(t *testing.T) {
+		rm := newWindowTestManager(t)
+		var shown dialog.Dialog
+		built := 0
+		build := func() dialog.Dialog {
+			built++
+			shown = dialog.NewInformation("t", "m", rm.win)
+			return shown
+		}
+		rm.showOffer(appUpdateOfferKey, build)
+
+		shown.Hide()
+		rm.showOffer(appUpdateOfferKey, build)
+
+		if built != 2 {
+			t.Fatalf("닫은 뒤 다시 띄우지 못함 (만든 횟수 %d)", built)
 		}
 	})
 }
