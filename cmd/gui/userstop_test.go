@@ -163,6 +163,77 @@ func TestStartupAutoMountOption(t *testing.T) {
 	})
 }
 
+func TestReconnectSetLimits(t *testing.T) {
+	now := time.Now()
+	window := engine.Schedule{StartHour: 0, EndHour: 23, EndMinute: 59, Days: []int{int(now.Weekday())}}
+	scheduled := engine.Mount{ID: "s", Remote: "gds", Schedules: []engine.Schedule{window}}
+	manual := engine.Mount{ID: "m", Remote: "nas"}
+
+	Scenario(t, "GIVEN 옵션 꺼짐, 일정 마운트가 마운트돼 있음 WHEN 끊김 뒤 재연결 THEN 일정 마운트는 자동 마운트 대상이 아니다 (일정 모니터가 맡음)", func(t *testing.T) {
+		rm := newTestManager(t, scheduled, manual)
+		markRunning(rm, "s")
+		markRunning(rm, "m")
+
+		rm.unmountAllOnDisconnect()
+
+		got := dueIDs(rm)
+		if got["s"] || !got["m"] {
+			t.Fatalf("일정 마운트는 빠지고 m만 대상이어야 하는데 %v", got)
+		}
+	})
+
+	Scenario(t, "GIVEN 옵션 꺼짐, 재연결로 복구된 m WHEN 안정적으로 돌다가 스스로 종료 THEN 재연결 목록에서 빠져 다시 자동 마운트되지 않는다", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+
+		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: autoMountStableRun})
+
+		if dueIDs(rm)["m"] {
+			t.Fatalf("안정 실행 후 종료한 m이 계속 재연결 대상으로 남음")
+		}
+	})
+
+	Scenario(t, "GIVEN 옵션 꺼짐, 재연결 직후 m WHEN 금방 실패 THEN 다음 확인 때 재시도할 수 있게 목록에 남는다 (경계 케이스)", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+
+		rm.recordAutoMountOutcome("m", exitFailed, mountExit{autoTriggered: true, ranFor: time.Second})
+
+		if !rm.reconnect.snapshot()["m"] {
+			t.Fatalf("재연결 직후 실패한 m이 목록에서 빠짐 — 재시도 못 함")
+		}
+	})
+
+	Scenario(t, "GIVEN 끊김으로 앱이 m을 해제함 WHEN 그 프로세스가 '요청에 의한 종료'로 끝남 THEN 재연결 목록에서 빠지지 않는다 (부정 케이스)", func(t *testing.T) {
+		rm := newTestManager(t, manual)
+		markRunning(rm, "m")
+		rm.unmountAllOnDisconnect()
+
+		rm.recordAutoMountOutcome("m", exitRequested, mountExit{ranFor: time.Hour})
+
+		if !rm.reconnect.snapshot()["m"] {
+			t.Fatalf("끊김으로 해제한 m이 재연결 목록에서 빠짐")
+		}
+	})
+
+	Scenario(t, "GIVEN 일정 구간 안에서 직접 해제한 일정 마운트 WHEN 사용자가 직접 다시 마운트 THEN 건너뛰기 기록이 지워진다", func(t *testing.T) {
+		if !engine.IsWithinSchedule(scheduled.Schedules, now) {
+			t.Skip("23:59 한 분 동안은 이 일정 밖이라 건너뜀")
+		}
+		rm := newTestManager(t, scheduled)
+		markRunning(rm, "s")
+		rm.userUnmountAt(scheduled, now)
+
+		rm.userMount(scheduled)
+
+		if rm.getScheduleSkip("s") {
+			t.Fatalf("직접 다시 마운트했는데 건너뛰기가 남아 rclone이 죽으면 구간 안에서 복구되지 않음")
+		}
+	})
+}
+
 func TestTrayMenuHasSingleGracefulQuit(t *testing.T) {
 	Scenario(t, "GIVEN 트레이 메뉴 WHEN 메뉴를 만듦 THEN 마지막 항목이 IsQuit이고 동작이 있어 Fyne가 기본 Quit 항목을 덧붙이지 않는다 (#24 회귀 테스트)", func(t *testing.T) {
 		rm := newTestManager(t, engine.Mount{ID: "a", Remote: "gds"})

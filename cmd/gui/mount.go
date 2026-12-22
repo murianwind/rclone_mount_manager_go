@@ -224,6 +224,7 @@ func (rm *rcloneManager) resolveFailureReport(m engine.Mount, kind exitKind, ex 
 // mount wait out a backoff it never deserved right after the network
 // returns.
 func (rm *rcloneManager) recordAutoMountOutcome(id string, kind exitKind, ex mountExit) {
+	rm.forgetReconnectAfterExit(id, kind, ex.ranFor)
 	if !ex.autoTriggered {
 		rm.backoff.reset(id)
 		return
