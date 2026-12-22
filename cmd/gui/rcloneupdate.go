@@ -155,6 +155,10 @@ func runRcloneUpdate(s rcloneUpdateSteps) (status string, err error) {
 		return "", err
 	}
 	release := s.hold()
+	// If unmount or install panics (rm.guard recovers it), the hold must
+	// not stay behind, or every mount would be refused until a restart.
+	// release is safe to call twice.
+	defer release()
 	active := s.active()
 	if len(active) > 0 {
 		s.unmount()

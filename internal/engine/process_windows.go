@@ -141,7 +141,10 @@ func TieProcessToApp(pid int) error {
 // AcquireSingleInstance claims the machine-wide (per user session) "app is
 // running" marker named name. If another instance holds it, it retries
 // until wait runs out — a self-update starts the new exe a moment before
-// the old one quits — and then returns ErrAlreadyRunning. The marker is
+// the old one quits — and then returns ErrAlreadyRunning. Access denied
+// counts as held too: it is what an instance running with other rights
+// (e.g. as administrator) makes the marker look like. Any other error is
+// returned as is, so the caller can tell it from a running copy. The marker is
 // a named event held open for the life of the process, so it is released
 // however the process ends and, unlike a mutex, is not tied to one OS
 // thread.
@@ -160,7 +163,7 @@ func AcquireSingleInstance(name string, wait time.Duration) error {
 		if h != 0 {
 			_ = windows.CloseHandle(h)
 		}
-		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return err
 		}
 		if time.Now().After(deadline) {

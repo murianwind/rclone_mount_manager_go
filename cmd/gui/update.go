@@ -223,6 +223,14 @@ func applyDownloadedUpdate(s updateSteps) error {
 		return err
 	}
 	release := s.hold()
+	// On success the hold stays (the app is about to quit); only a panic
+	// in a later step, which rm.guard recovers, must not leave it behind.
+	defer func() {
+		if r := recover(); r != nil {
+			release()
+			panic(r)
+		}
+	}()
 	active := s.active()
 	if len(active) > 0 {
 		s.unmount()

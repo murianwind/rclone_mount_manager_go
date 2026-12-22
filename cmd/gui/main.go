@@ -22,6 +22,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -55,9 +56,11 @@ func main() {
 	// Before anything touches files or processes: a second copy would
 	// otherwise fight the first over mounts.json and its drives.
 	if err := engine.AcquireSingleInstance(singleInstanceName, singleInstanceWait); err != nil {
-		_ = engine.RotatingLog{Path: filepath.Join(appDir, "RcloneManager.log"), MaxLines: 1000}.
-			Write("WARN", "[시작] 이미 실행 중인 RcloneManager가 있어 새로 시작하지 않음: "+err.Error())
-		return
+		exit, msg := singleInstanceDecision(err)
+		_ = engine.RotatingLog{Path: filepath.Join(appDir, "RcloneManager.log"), MaxLines: 1000}.Write("WARN", msg)
+		if exit {
+			return
+		}
 	}
 
 	crashLogPath := filepath.Join(appDir, "RcloneManager.crash.log")
@@ -137,6 +140,18 @@ func main() {
 		win.Show()
 	}
 	fyneApp.Run()
+}
+
+// singleInstanceDecision says what main does when the single-instance
+// check fails: quit only when another copy really is running. Any other
+// error (the check itself couldn't run) is logged and the app starts
+// anyway, since refusing to start with no window and no message would be
+// worse than the rare duplicate it guards against.
+func singleInstanceDecision(err error) (exit bool, logMsg string) {
+	if errors.Is(err, engine.ErrAlreadyRunning) {
+		return true, "[시작] 이미 실행 중인 RcloneManager가 있어 새로 시작하지 않음"
+	}
+	return false, "[시작] 중복 실행 확인 실패, 그대로 시작함: " + err.Error()
 }
 
 func mustAppDir() string {

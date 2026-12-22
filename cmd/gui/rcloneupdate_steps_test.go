@@ -24,7 +24,13 @@ func (f *fakeRcloneUpdate) steps() rcloneUpdateSteps {
 		fetch: func() ([]byte, error) { f.calls = append(f.calls, "fetch"); return []byte("exe"), f.fetchErr },
 		hold: func() func() {
 			f.calls = append(f.calls, "hold")
-			return func() { f.calls = append(f.calls, "release") }
+			released := false // 실제 release처럼 두 번 불러도 한 번만 푼다
+			return func() {
+				if !released {
+					released = true
+					f.calls = append(f.calls, "release")
+				}
+			}
 		},
 		active:  func() []engine.Mount { f.calls = append(f.calls, "active"); return f.mounts },
 		unmount: func() { f.calls = append(f.calls, "unmount") },
@@ -149,5 +155,52 @@ func TestMountsHeld(t *testing.T) {
 			t.Fatalf("남은 막기 수 = %d, 기대값 1", holds)
 		}
 		other()
+	})
+}
+
+func TestUpdateHoldReleasedOnPanic(t *testing.T) {
+	Scenario(t, "GIVEN rclone 설치 단계에서 panic WHEN runRcloneUpdate THEN 마운트 막기가 풀린다", func(t *testing.T) {
+		f := &fakeRcloneUpdate{mounts: []engine.Mount{{ID: "a"}}}
+		steps := f.steps()
+		steps.install = func([]byte) (string, error) { panic("boom") }
+
+		func() {
+			defer func() { _ = recover() }()
+			_, _ = runRcloneUpdate(steps)
+		}()
+
+		if f.calls[len(f.calls)-1] != "release" {
+			t.Fatalf("panic 뒤에 막기가 풀리지 않음: %v", f.calls)
+		}
+	})
+
+	Scenario(t, "GIVEN 앱 업데이트의 새 exe 실행 단계에서 panic WHEN applyDownloadedUpdate THEN 마운트 막기가 풀린다", func(t *testing.T) {
+		f := &fakeUpdateSteps{mounts: []engine.Mount{{ID: "a"}}}
+		steps := f.steps()
+		steps.launch = func() error { panic("boom") }
+
+		func() {
+			defer func() { _ = recover() }()
+			_ = applyDownloadedUpdate(steps)
+		}()
+
+		if f.calls[len(f.calls)-1] != "release" {
+			t.Fatalf("panic 뒤에 막기가 풀리지 않음: %v", f.calls)
+		}
+	})
+}
+
+func TestSingleInstanceDecision(t *testing.T) {
+	Scenario(t, "GIVEN 다른 RcloneManager가 실행 중 WHEN 시작 THEN 종료한다", func(t *testing.T) {
+		if exit, _ := singleInstanceDecision(engine.ErrAlreadyRunning); !exit {
+			t.Fatal("중복 실행인데 계속 시작함")
+		}
+	})
+
+	Scenario(t, "GIVEN 중복 실행 확인 자체가 다른 오류로 실패 WHEN 시작 THEN 경고만 남기고 그대로 시작한다 (부정 케이스)", func(t *testing.T) {
+		exit, msg := singleInstanceDecision(errors.New("invalid name"))
+		if exit || !strings.Contains(msg, "invalid name") {
+			t.Fatalf("exit=%v msg=%q", exit, msg)
+		}
 	})
 }
