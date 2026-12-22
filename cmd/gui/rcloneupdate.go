@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -38,7 +39,7 @@ func (rm *rcloneManager) checkRcloneUpdate(manual bool) {
 						fmt.Sprintf("rclone v%s를 설치할까요?", latest),
 						func(yes bool) {
 							if yes {
-								rm.installOrUpdateRclone(latest, nil)
+								rm.installOrUpdateRclone(latest)
 							}
 						}, rm.win)
 				})
@@ -74,7 +75,7 @@ func (rm *rcloneManager) checkRcloneUpdate(manual bool) {
 			}
 			dialog.ShowConfirm("rclone 업데이트", msg, func(yes bool) {
 				if yes {
-					rm.installOrUpdateRclone(latest, active)
+					rm.installOrUpdateRclone(latest)
 				}
 			}, rm.win)
 		})
@@ -113,63 +114,125 @@ func (rm *rcloneManager) activeMountsSnapshot() []engine.Mount {
 	return active
 }
 
-// installOrUpdateRclone unmounts remountAfter (if any) and waits for it to
-// actually finish — otherwise rclone.exe may still be locked by the very
-// process being stopped — then downloads version, installs it, updates
-// the configured rclone path, and remounts. Mirrors the Python version's
-// _do_rc_down().
-func (rm *rcloneManager) installOrUpdateRclone(version string, remountAfter []engine.Mount) {
-	rm.logf("INFO", "[rclone] v%s 설치/업데이트 시작", version)
-
-	destDir := rm.appDir
-	if p := strings.TrimSpace(rm.cfgSnapshot().RclonePath); p != "" {
-		destDir = filepath.Dir(p)
+// rcloneInstallDir is where installOrUpdateRclone puts rclone.exe: the
+// folder of the configured rclone path if that folder still exists, else
+// the app folder (the same fallback rcloneExePath uses when the configured
+// file is gone — otherwise an install would keep aiming at a folder that
+// was moved or deleted).
+func rcloneInstallDir(appDir, configuredPath string) string {
+	p := strings.TrimSpace(configuredPath)
+	if p == "" {
+		return appDir
 	}
+	dir := filepath.Dir(p)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return appDir
+	}
+	return dir
+}
+
+// rcloneUpdateSteps are the actions runRcloneUpdate takes, as functions so
+// the order and every failure path can be tested without a network, real
+// files or rclone processes.
+type rcloneUpdateSteps struct {
+	fetch   func() ([]byte, error)       // download + verify (engine.FetchRclone)
+	hold    func() (release func())      // stop new mounts from starting (holdMounts)
+	active  func() []engine.Mount        // mounts running right now
+	unmount func()                       // stop every running mount and wait
+	install func([]byte) (string, error) // put rclone.exe in place (engine.InstallRcloneExe)
+	remount func(engine.Mount)           // start one mount again
+}
+
+// runRcloneUpdate downloads and verifies first, so a network error or a
+// checksum mismatch leaves every mount as it was. Only then does it hold
+// new mounts, collect what is running *now* (not when the confirmation
+// opened), stop those, install, release the hold and start them again —
+// on success, on a manual-swap fallback and on an install error alike,
+// since the old rclone.exe is still usable in the last two cases.
+func runRcloneUpdate(s rcloneUpdateSteps) (status string, err error) {
+	exeData, err := s.fetch()
+	if err != nil {
+		return "", err
+	}
+	release := s.hold()
+	// If unmount or install panics (rm.guard recovers it), the hold must
+	// not stay behind, or every mount would be refused until a restart.
+	// release is safe to call twice.
+	defer release()
+	active := s.active()
+	if len(active) > 0 {
+		s.unmount()
+	}
+	status, err = s.install(exeData)
+	release()
+	for _, m := range active {
+		s.remount(m)
+	}
+	return status, err
+}
+
+// installOrUpdateRclone downloads version, installs it, updates the
+// configured rclone path and remounts what was running. See
+// runRcloneUpdate for the order. Mirrors the Python version's
+// _do_rc_down().
+func (rm *rcloneManager) installOrUpdateRclone(version string) {
+	rm.logf("INFO", "[rclone] v%s 설치/업데이트 시작", version)
+	destDir := rcloneInstallDir(rm.appDir, rm.cfgSnapshot().RclonePath)
+	newPath := filepath.Join(destDir, "rclone.exe")
 
 	go rm.guard("rclone-install", func() {
-		rm.updatingRclone.Store(true)
-		defer rm.updatingRclone.Store(false)
-
 		var progress *dialog.CustomDialog
-
-		if len(remountAfter) > 0 {
+		showProgress := func(text string) {
 			fyne.Do(func() {
+				if progress != nil {
+					progress.Hide()
+				}
 				rm.revealWindow()
-				progress = dialog.NewCustomWithoutButtons("rclone 업데이트 중",
-					widget.NewLabel("마운트 해제 중..."), rm.win)
+				progress = dialog.NewCustomWithoutButtons("rclone 업데이트 중", widget.NewLabel(text), rm.win)
 				progress.Show()
 			})
-			rm.unmountAllAndWait()
-			fyne.Do(func() { progress.Hide() })
 		}
 
-		fyne.Do(func() {
-			rm.revealWindow()
-			progress = dialog.NewCustomWithoutButtons("rclone 업데이트 중",
-				widget.NewLabel(fmt.Sprintf("rclone v%s 다운로드 중...", version)), rm.win)
-			progress.Show()
-			rm.rcVersionText.SetText("다운로드 중...")
+		showProgress(fmt.Sprintf("rclone v%s 다운로드 중...", version))
+		fyne.Do(func() { rm.rcVersionText.SetText("다운로드 중...") })
+
+		status, err := runRcloneUpdate(rcloneUpdateSteps{
+			fetch: func() ([]byte, error) { return engine.FetchRclone(nil, version) },
+			hold: func() func() {
+				rm.updatingRclone.Store(true)
+				release := rm.holdMounts()
+				return func() { release(); rm.updatingRclone.Store(false) }
+			},
+			active: rm.activeMountsSnapshot,
+			unmount: func() {
+				showProgress("마운트 해제 중...")
+				rm.unmountAllAndWait()
+			},
+			install: func(exeData []byte) (string, error) {
+				status, err := engine.InstallRcloneExe(destDir, exeData)
+				if err == nil && status == engine.DownloadStatusInstalled {
+					// Before the remount, so it starts the new rclone.exe.
+					rm.withCfg(func(cfg *engine.Config) { cfg.RclonePath = newPath })
+				}
+				return status, err
+			},
+			remount: func(m engine.Mount) { rm.mount(m) },
 		})
 
-		status, err := engine.DownloadRclone(nil, destDir, version)
-		if err != nil {
-			rm.logf("ERROR", "[rclone] 다운로드 실패: %v", err)
+		switch {
+		case err != nil:
+			rm.logf("ERROR", "[rclone] 다운로드·설치 실패: %v", err)
 			fyne.Do(func() {
 				progress.Hide()
 				rm.revealWindow()
 				dialog.ShowError(err, rm.win)
 				rm.refreshVersionLabel()
 			})
-			return
-		}
 
-		switch status {
-		case engine.DownloadStatusInstalled:
-			newPath := filepath.Join(destDir, "rclone.exe")
+		case status == engine.DownloadStatusInstalled:
 			rm.logf("INFO", "[rclone] v%s 설치 완료: %s", version, newPath)
 			fyne.Do(func() {
 				progress.Hide()
-				rm.withCfg(func(cfg *engine.Config) { cfg.RclonePath = newPath })
 				rm.rcPathEntry.SetText(newPath)
 				rm.persist()
 				rm.refreshVersionLabel()
@@ -177,11 +240,8 @@ func (rm *rcloneManager) installOrUpdateRclone(version string, remountAfter []en
 				rm.updateTrayTooltip()
 				dialog.ShowInformation("완료", "rclone 설치/업데이트 완료!", rm.win)
 			})
-			for _, m := range remountAfter {
-				rm.mount(m)
-			}
 
-		case engine.DownloadStatusManual:
+		case status == engine.DownloadStatusManual:
 			rm.logf("WARN", "[rclone] 실행 중 파일 잠김 — rclone_new.exe로 저장, 수동 교체 필요")
 			fyne.Do(func() {
 				progress.Hide()

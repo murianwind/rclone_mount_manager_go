@@ -53,43 +53,97 @@ func rcloneZipName(version string) string {
 }
 
 // DownloadRclone downloads the given rclone version and installs it as
-// rclone.exe in destDir, mirroring download_rclone(). The zip is checked
-// against the release's SHA256SUMS first; if that file is missing, has
-// no entry for the zip, or lists a different hash, nothing is written.
-//
-// If destDir/rclone.exe can't be written directly — e.g. it's locked by a
-// running mount process, the situation the Python version specifically
-// handles — the new binary is saved as destDir/rclone_new.exe instead and
-// DownloadStatusManual is returned so the caller can prompt the user for a
-// manual swap (same behavior as the Python PermissionError fallback).
+// rclone.exe in destDir, mirroring download_rclone(). It is FetchRclone
+// followed by InstallRcloneExe; callers that must stop mounts before the
+// install (the GUI) call the two steps separately, so a failed download
+// never leaves the mounts stopped.
 func DownloadRclone(client *http.Client, destDir, version string) (status string, err error) {
+	exeData, err := FetchRclone(client, version)
+	if err != nil {
+		return "", err
+	}
+	return InstallRcloneExe(destDir, exeData)
+}
+
+// FetchRclone downloads the given rclone version and returns the
+// rclone.exe it contains, writing nothing. The zip is checked against the
+// release's SHA256SUMS first; if that file is missing, has no entry for
+// the zip, or lists a different hash, an error is returned.
+func FetchRclone(client *http.Client, version string) ([]byte, error) {
 	if client == nil {
 		client = defaultDownloadClient
 	}
-
 	zipName := rcloneZipName(version)
 	data, err := downloadVerified(client,
 		rcloneReleaseURLFn(version, zipName),
 		rcloneReleaseURLFn(version, SHA256SumsAssetName),
 		zipName)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	return extractRcloneExeFromZip(data)
+}
 
-	exeData, err := extractRcloneExeFromZip(data)
+// renameFile replaces one file with another. A package var only so tests
+// can simulate Windows refusing to replace an exe that is still running.
+var renameFile = os.Rename
+
+// InstallRcloneExe puts exeData in place as destDir/rclone.exe. It writes
+// a temporary file in the same folder, flushes it to disk and renames it
+// over rclone.exe, so an interrupted write (full disk, power loss) can
+// never leave a truncated rclone.exe behind.
+//
+// If the rename fails because rclone.exe is in use — a mount process still
+// holds it, the situation the Python version specifically handles — the
+// new binary is kept as destDir/rclone_new.exe and DownloadStatusManual is
+// returned so the caller can prompt the user for a manual swap. Any other
+// error is returned as is.
+func InstallRcloneExe(destDir string, exeData []byte) (string, error) {
+	tmp, err := writeTempSynced(destDir, "rclone-*.exe.tmp", exeData)
 	if err != nil {
 		return "", err
 	}
-
 	target := filepath.Join(destDir, "rclone.exe")
-	if werr := os.WriteFile(target, exeData, 0o755); werr != nil {
+	if err := renameFile(tmp, target); err != nil {
+		if !isFileInUse(err) {
+			_ = os.Remove(tmp)
+			return "", err
+		}
 		fallback := filepath.Join(destDir, "rclone_new.exe")
-		if ferr := os.WriteFile(fallback, exeData, 0o755); ferr != nil {
+		if ferr := renameFile(tmp, fallback); ferr != nil {
+			_ = os.Remove(tmp)
 			return "", ferr
 		}
 		return DownloadStatusManual, nil
 	}
 	return DownloadStatusInstalled, nil
+}
+
+// writeTempSynced writes data to a new temporary file in dir (named after
+// pattern, as in os.CreateTemp), syncs it to disk and returns its path.
+// The file is removed again if anything fails.
+func writeTempSynced(dir, pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(name, 0o755)
+	}
+	if werr != nil {
+		_ = os.Remove(name)
+		return "", werr
+	}
+	return name, nil
 }
 
 func extractRcloneExeFromZip(data []byte) ([]byte, error) {

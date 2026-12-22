@@ -22,6 +22,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -41,8 +42,26 @@ const issueURL = "https://github.com/Murianwind/rclone_mount_manager_go/issues/n
 const defaultWindowWidth = 820
 const defaultWindowHeight = 520
 
+// singleInstanceName names the "already running" marker (one per Windows
+// user session).
+const singleInstanceName = "com.murianwind.rclonemanager.instance"
+
+// singleInstanceWait is how long a new start waits for a running copy to
+// quit. A self-update starts the new exe just before the old one exits.
+const singleInstanceWait = 15 * time.Second
+
 func main() {
 	appDir := mustAppDir()
+
+	// Before anything touches files or processes: a second copy would
+	// otherwise fight the first over mounts.json and its drives.
+	if err := engine.AcquireSingleInstance(singleInstanceName, singleInstanceWait); err != nil {
+		exit, msg := singleInstanceDecision(err)
+		_ = engine.RotatingLog{Path: filepath.Join(appDir, "RcloneManager.log"), MaxLines: 1000}.Write("WARN", msg)
+		if exit {
+			return
+		}
+	}
 
 	crashLogPath := filepath.Join(appDir, "RcloneManager.crash.log")
 	archivedCrash, hadCrash := archivePreviousCrashLog(crashLogPath, time.Now())
@@ -52,10 +71,6 @@ func main() {
 
 	if exe, err := os.Executable(); err == nil {
 		go engine.CleanupPreviousExe(exe)
-	}
-
-	if err := engine.KillOrphanedRclone(); err != nil {
-		_ = log.Write("WARN", "[시작] 이전 세션의 rclone.exe 정리 실패: "+err.Error())
 	}
 
 	fyneApp := app.NewWithID("com.murianwind.rclonemanager")
@@ -125,6 +140,18 @@ func main() {
 		win.Show()
 	}
 	fyneApp.Run()
+}
+
+// singleInstanceDecision says what main does when the single-instance
+// check fails: quit only when another copy really is running. Any other
+// error (the check itself couldn't run) is logged and the app starts
+// anyway, since refusing to start with no window and no message would be
+// worse than the rare duplicate it guards against.
+func singleInstanceDecision(err error) (exit bool, logMsg string) {
+	if errors.Is(err, engine.ErrAlreadyRunning) {
+		return true, "[시작] 이미 실행 중인 RcloneManager가 있어 새로 시작하지 않음"
+	}
+	return false, "[시작] 중복 실행 확인 실패, 그대로 시작함: " + err.Error()
 }
 
 func mustAppDir() string {

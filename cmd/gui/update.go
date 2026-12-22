@@ -168,6 +168,7 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 
 		err = applyDownloadedUpdate(updateSteps{
 			swap:   func() error { return engine.SwapInUpdate(currentExe, newExe) },
+			hold:   rm.holdMounts,
 			active: rm.activeMountsSnapshot,
 			unmount: func() {
 				rm.logf("INFO", "[업데이트] 재시작 전 마운트 해제")
@@ -202,22 +203,34 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 // the order and the failure handling can be tested without real files,
 // processes or mounts.
 type updateSteps struct {
-	swap    func() error          // put the new exe in place (engine.SwapInUpdate)
-	active  func() []engine.Mount // mounts running right now
-	unmount func()                // stop every running mount and wait
-	launch  func() error          // start the new exe; undoes the swap on failure (engine.LaunchUpdated)
-	remount func(engine.Mount)    // start one mount again
+	swap    func() error            // put the new exe in place (engine.SwapInUpdate)
+	hold    func() (release func()) // stop new mounts from starting (holdMounts)
+	active  func() []engine.Mount   // mounts running right now
+	unmount func()                  // stop every running mount and wait
+	launch  func() error            // start the new exe; undoes the swap on failure (engine.LaunchUpdated)
+	remount func(engine.Mount)      // start one mount again
 }
 
 // applyDownloadedUpdate swaps in a downloaded update and starts it. The
 // swap comes first, so a failed swap leaves the mounts untouched. Mounts
 // are stopped only right before the launch, since the new process mounts
 // them itself; if the launch fails, the swap has already been undone and
-// the mounts that were running are started again.
+// the mounts that were running are started again. New mounts are held from
+// the moment the mounts are collected, so none starts with the old exe
+// between the unmount and the restart.
 func applyDownloadedUpdate(s updateSteps) error {
 	if err := s.swap(); err != nil {
 		return err
 	}
+	release := s.hold()
+	// On success the hold stays (the app is about to quit); only a panic
+	// in a later step, which rm.guard recovers, must not leave it behind.
+	defer func() {
+		if r := recover(); r != nil {
+			release()
+			panic(r)
+		}
+	}()
 	active := s.active()
 	if len(active) > 0 {
 		s.unmount()
@@ -227,6 +240,7 @@ func applyDownloadedUpdate(s updateSteps) error {
 		// is still the one running, so it owns the mounts either way. In
 		// that case the update stays at the exe's path and runs on the next
 		// start; err (from LaunchUpdated) says so, and the caller shows it.
+		release()
 		for _, m := range active {
 			s.remount(m)
 		}

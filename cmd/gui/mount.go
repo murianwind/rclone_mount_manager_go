@@ -50,6 +50,11 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	// Reserve the mount before Start(). This closes the race between
 	// startup auto-mount, network-monitor transitions, and manual mounting.
 	rm.activeMu.Lock()
+	if rm.mountHolds > 0 {
+		rm.activeMu.Unlock()
+		rm.reportMountsHeld(m, auto)
+		return
+	}
 	if _, exists := rm.active[m.ID]; exists {
 		rm.activeMu.Unlock()
 		return
@@ -72,9 +77,25 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	}
 
 	rm.logf("INFO", "[마운트] %s:%s → %s 시작 (pid %d)", m.Remote, m.RemotePath, m.Drive, cmd.Process.Pid)
+	if err := engine.TieProcessToApp(cmd.Process.Pid); err != nil {
+		rm.logf("WARN", "[마운트] %s:%s 프로세스를 앱 종료와 묶지 못함(앱이 비정상 종료되면 남을 수 있음): %v", m.Remote, m.RemotePath, err)
+	}
 	fyne.Do(func() { rm.table.Refresh(); rm.refreshTrayMenu() })
 
 	go rm.guard("mount-exit", func() { rm.waitForMountExit(m, cmd, done, stderrBuf) })
+}
+
+// reportMountsHeld explains a mount that didn't start because the app is
+// quitting or updating. Only a direct user action gets a message — the
+// automatic paths simply try again later.
+func (rm *rcloneManager) reportMountsHeld(m engine.Mount, auto bool) {
+	rm.logf("INFO", "[마운트] %s:%s 종료·업데이트 중이라 시작하지 않음", m.Remote, m.RemotePath)
+	if auto {
+		return
+	}
+	fyne.Do(func() {
+		rm.showGatedInfo("mounts-held", "알림", "업데이트나 종료를 진행하는 중이라 지금은 마운트할 수 없습니다. 끝난 뒤 다시 시도해 주세요.")
+	})
 }
 
 // reportRcloneMissing logs and alerts that rclone.exe can't be found.
@@ -327,6 +348,7 @@ func (rm *rcloneManager) unmountAllAndWait() {
 // holding their drives.
 func (rm *rcloneManager) quitGracefully() {
 	rm.saveWindowSize()
+	rm.holdMounts() // never released: nothing may start while we quit
 	active := rm.activeMountsSnapshot()
 	if len(active) == 0 {
 		fyne.CurrentApp().Quit()

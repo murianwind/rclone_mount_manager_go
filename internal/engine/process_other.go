@@ -4,7 +4,10 @@ package engine
 
 import (
 	"errors"
+	"io/fs"
 	"os/exec"
+	"syscall"
+	"time"
 )
 
 // ConfigureBackgroundProcess is a no-op on non-Windows platforms — hiding
@@ -20,7 +23,15 @@ func SignalGracefulStop(pid int) error {
 	return ErrGracefulStopUnsupported
 }
 
-// KillOrphanedRclone is a no-op off Windows — the real implementation
-// (process_windows.go) force-kills any leftover rclone.exe from a
-// previous session before this one starts mounting.
-func KillOrphanedRclone() error { return nil }
+// isFileInUse reports whether err means the file could not be replaced
+// because something still holds it. Off Windows this is only reached in
+// tests.
+func isFileInUse(err error) bool {
+	return errors.Is(err, syscall.ETXTBSY) || errors.Is(err, syscall.EBUSY) || errors.Is(err, fs.ErrPermission)
+}
+
+// TieProcessToApp is a no-op off Windows; see process_windows.go.
+func TieProcessToApp(pid int) error { return nil }
+
+// AcquireSingleInstance is a no-op off Windows; see process_windows.go.
+func AcquireSingleInstance(name string, wait time.Duration) error { return nil }
