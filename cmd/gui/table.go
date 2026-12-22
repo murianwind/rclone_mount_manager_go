@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -140,16 +139,19 @@ func (rm *rcloneManager) updateMountRowCell(col int, cell *fyne.Container, m eng
 	switch col {
 	case colAuto:
 		check := rm.cellCheck(cell)
+		// Cells are recycled: clear the previous row's handler before
+		// SetChecked, which calls OnChanged whenever the value changes —
+		// otherwise drawing this row would save its value into the row
+		// this cell showed before.
+		check.OnChanged = nil
 		check.SetChecked(m.AutoMount)
 		if len(m.Schedules) > 0 {
 			check.Disable()
 		} else {
 			check.Enable()
 		}
-		check.OnChanged = func(checked bool) {
-			m.AutoMount = checked
-			rm.saveMount(m)
-		}
+		id := m.ID
+		check.OnChanged = func(checked bool) { rm.setMountAutoMount(id, checked) }
 	case colDrive:
 		rm.setCellText(cell, displayDrive(m.Drive), selected)
 	case colRemote:
@@ -162,12 +164,9 @@ func (rm *rcloneManager) updateMountRowCell(col int, cell *fyne.Container, m eng
 		toggle.SetText(toggleLabel(running))
 		toggle.OnTapped = func() {
 			if running {
-				if len(m.Schedules) > 0 && engine.IsWithinSchedule(m.Schedules, time.Now()) {
-					rm.setScheduleSkip(m.ID, true)
-				}
-				rm.unmount(m.ID)
+				rm.userUnmount(m)
 			} else {
-				rm.mount(m)
+				rm.userMount(m)
 			}
 		}
 		editBtn.Show()

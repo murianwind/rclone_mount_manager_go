@@ -169,6 +169,25 @@ func (rm *rcloneManager) saveMount(m engine.Mount) {
 	rm.persist()
 }
 
+// setMountAutoMount changes one existing mount's "자동" box. Unlike
+// saveMount it never adds an entry, so a handler left over from a deleted
+// mount can't bring that mount back.
+func (rm *rcloneManager) setMountAutoMount(id string, on bool) {
+	found := false
+	rm.withCfg(func(cfg *engine.Config) {
+		for i := range cfg.Mounts {
+			if cfg.Mounts[i].ID == id {
+				cfg.Mounts[i].AutoMount = on
+				found = true
+				return
+			}
+		}
+	})
+	if found {
+		rm.persist()
+	}
+}
+
 func (rm *rcloneManager) confirmDelete(m engine.Mount) {
 	dialog.ShowConfirm("삭제", fmt.Sprintf("%s:%s 마운트 설정을 삭제할까요?", m.Remote, m.RemotePath),
 		func(ok bool) {

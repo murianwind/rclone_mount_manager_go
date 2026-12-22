@@ -28,7 +28,7 @@ var weekdayShortLabels = [7]string{"일", "월", "화", "수", "목", "금", "�
 // shows what's wrong and leaves the dialog open instead of discarding
 // everything the user just entered.
 func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
-	schedules := append([]engine.Schedule(nil), m.Schedules...) // 작업용 복사본
+	schedules := cloneSchedules(m.Schedules) // 작업용 복사본 (Days까지 새로 복사)
 
 	rowsBox := container.NewVBox()
 	var refreshRows func()
@@ -58,18 +58,7 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 			}
 		}
 		toggleDay := func(d int) {
-			sel := selectedDays()
-			if sel[d] {
-				kept := schedules[idx].Days[:0]
-				for _, x := range schedules[idx].Days {
-					if x != d {
-						kept = append(kept, x)
-					}
-				}
-				schedules[idx].Days = kept
-			} else {
-				schedules[idx].Days = append(schedules[idx].Days, d)
-			}
+			schedules[idx].Days = toggledDays(schedules[idx].Days, d)
 			refreshDayStyles()
 		}
 
@@ -160,6 +149,37 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 	d = dialog.NewCustomWithoutButtons(fmt.Sprintf("일정 — %s:%s", m.Remote, m.RemotePath), fullContent, rm.win)
 	d.Resize(fyne.NewSize(520, 420))
 	d.Show()
+}
+
+// cloneSchedules deep-copies schedules, Days included. The schedule dialog
+// edits this copy; a shallow copy would share each Days array with the
+// live config, so toggling a day would change (and corrupt) the saved
+// schedule even when the dialog is cancelled.
+func cloneSchedules(schedules []engine.Schedule) []engine.Schedule {
+	out := make([]engine.Schedule, len(schedules))
+	for i, s := range schedules {
+		s.Days = append([]int(nil), s.Days...)
+		out[i] = s
+	}
+	return out
+}
+
+// toggledDays returns a new slice with day d removed if present, else
+// added — never writing into days itself.
+func toggledDays(days []int, d int) []int {
+	out := make([]int, 0, len(days)+1)
+	found := false
+	for _, x := range days {
+		if x == d {
+			found = true
+			continue
+		}
+		out = append(out, x)
+	}
+	if !found {
+		out = append(out, d)
+	}
+	return out
 }
 
 // validateScheduleList checks every entry individually (engine.ValidateSchedule)

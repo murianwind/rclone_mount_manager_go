@@ -94,9 +94,14 @@ func (rm *rcloneManager) buildTrayMenu() *fyne.Menu {
 		items = append(items, fyne.NewMenuItemSeparator())
 	}
 
-	items = append(items, fyne.NewMenuItem("🚪 종료", func() {
+	// IsQuit marks this as the menu's quit item. Without it Fyne appends
+	// its own "Quit" item, whose default action ends the app without
+	// unmounting anything (fyne internal/driver/glfw addMissingQuitForMenu).
+	quit := fyne.NewMenuItem("🚪 종료", func() {
 		fyne.Do(func() { rm.quitGracefully() })
-	}))
+	})
+	quit.IsQuit = true
+	items = append(items, quit)
 
 	return fyne.NewMenu("RcloneManager", items...)
 }
@@ -107,10 +112,10 @@ func (rm *rcloneManager) buildTrayMenu() *fyne.Menu {
 func (rm *rcloneManager) toggleFromTray(m engine.Mount) {
 	if rm.isRunning(m.ID) {
 		rm.notify(trayShortLabel(m) + " 해제 요청됨")
-		rm.unmount(m.ID)
+		rm.userUnmount(m)
 	} else {
 		rm.notify(trayShortLabel(m) + " 마운트 시작됨")
-		rm.mount(m)
+		rm.userMount(m)
 	}
 }
 
