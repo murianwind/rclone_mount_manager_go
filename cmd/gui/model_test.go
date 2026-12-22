@@ -73,6 +73,21 @@ func TestPersistKeepsUnreadableOriginal(t *testing.T) {
 		}
 	})
 
+	Scenario(t, "GIVEN 원본을 아직 보존할 수 없음 WHEN 마운트를 지우고 저장 THEN 저장은 보류돼도 표와 트레이는 다시 그린다", func(t *testing.T) {
+		rm := newTestManager(t, engine.Mount{ID: "a", Remote: "gds"})
+		_ = os.Mkdir(filepath.Join(rm.appDir, "mounts.json"), 0o755)
+		rm.cfgUnreadable.Store(true)
+		refreshed := 0
+		rm.onViewsRefreshed = func() { refreshed++ }
+		rm.withCfg(func(cfg *engine.Config) { cfg.Mounts = nil })
+
+		rm.persist()
+
+		if refreshed != 1 {
+			t.Fatalf("저장을 보류하면서 화면을 갱신하지 않음 (%d회)", refreshed)
+		}
+	})
+
 	Scenario(t, "GIVEN 읽지 못했던 원본을 이제 읽을 수 있음 WHEN 설정 저장 THEN 원본을 따로 남긴 뒤 저장한다 (#21 회귀 테스트)", func(t *testing.T) {
 		rm := newTestManager(t, engine.Mount{ID: "new", Remote: "gds"})
 		cfgPath := filepath.Join(rm.appDir, "mounts.json")

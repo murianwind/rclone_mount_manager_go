@@ -122,6 +122,9 @@ type rcloneManager struct {
 	// must keep the original before writing over it — see persist.
 	cfgUnreadable atomic.Bool
 
+	// onViewsRefreshed, when set (tests only), runs after refreshViews.
+	onViewsRefreshed func()
+
 	// probe replaces the real connectivity check in tests (nil = real).
 	// probeFailures counts failed probes in a row; only the network
 	// monitor's goroutine touches it.
@@ -211,7 +214,12 @@ func (rm *rcloneManager) isRunning(mountID string) bool {
 // persist saves the current config to mounts.json and refreshes every
 // view that shows mount state (the table and the tray menu) — the single
 // place both need to stay in sync, so nothing calls store.Save directly.
+//
+// The views are refreshed even when the save is held back or fails: rm.cfg
+// has already changed, and a stale row (say, a mount just deleted) would
+// keep buttons that act on a mount that no longer exists.
 func (rm *rcloneManager) persist() {
+	defer rm.refreshViews()
 	if !rm.preserveUnreadableConfig() {
 		return
 	}
@@ -219,10 +227,16 @@ func (rm *rcloneManager) persist() {
 		rm.logf("ERROR", "[설정] mounts.json 저장 실패: %v", err)
 		rm.revealWindow()
 		dialog.ShowError(err, rm.win)
-		return
 	}
+}
+
+// refreshViews redraws the table and the tray menu from rm.cfg.
+func (rm *rcloneManager) refreshViews() {
 	rm.table.Refresh()
 	rm.refreshTrayMenu()
+	if rm.onViewsRefreshed != nil {
+		rm.onViewsRefreshed()
+	}
 }
 
 // preserveUnreadableConfig reports whether saving may go ahead. After a

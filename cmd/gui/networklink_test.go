@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Murianwind/rclone-manager-go/internal/engine"
 )
@@ -62,6 +63,36 @@ func TestNetworkTickNeedsRepeatedFailures(t *testing.T) {
 
 		if connected || !rm.reconnect.snapshot()["a"] {
 			t.Fatalf("connected=%v reconnect=%v", connected, rm.reconnect.snapshot())
+		}
+	})
+}
+
+func TestNetworkTickOfflineDuringGrace(t *testing.T) {
+	Scenario(t, "GIVEN 연결된 상태 WHEN 확인이 한 번 실패 THEN 해제는 미루지만 바로 오프라인으로 기록해 자동 마운트 실패 알림을 막는다", func(t *testing.T) {
+		rm := newTestManager(t)
+		rm.probe = func() bool { return false }
+
+		rm.networkTick(true)
+
+		if rm.getOfflineSince().IsZero() {
+			t.Fatal("첫 실패인데 오프라인으로 기록되지 않음")
+		}
+		if !shouldSuppressAutoMountFailure(rm.getOfflineSince(), time.Now(), autoMountFailureGrace) {
+			t.Fatal("유예 중 자동 마운트 실패 알림이 막히지 않음")
+		}
+	})
+
+	Scenario(t, "GIVEN 한 번 실패한 뒤 WHEN 다음 확인이 성공 THEN 오프라인 기록과 백오프를 지운다", func(t *testing.T) {
+		rm := newTestManager(t)
+		rm.probe = func() bool { return false }
+		rm.networkTick(true)
+		rm.backoff.recordExit("a", true, 0, time.Now())
+
+		rm.probe = func() bool { return true }
+		rm.networkTick(true)
+
+		if !rm.getOfflineSince().IsZero() || rm.backoff.shouldSkip("a", time.Now()) {
+			t.Fatal("회복했는데 오프라인 기록이나 백오프가 남음")
 		}
 	})
 }

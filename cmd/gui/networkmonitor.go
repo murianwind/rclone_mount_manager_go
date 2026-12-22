@@ -147,23 +147,29 @@ func nextLinkState(wasConnected bool, failures int, probeOK bool) (connected boo
 }
 
 // networkTick runs one poll of the network monitor and returns whether
-// we're connected now. Reconnecting clears every mount's auto-mount
-// backoff, so anything that was only failing because we were offline
-// retries immediately.
+// we're connected now. Only the unmount waits for disconnectAfterFailures
+// failed probes in a row: the first failed probe already counts as
+// "offline" for the mount-failure grace and the backoff (see
+// shouldSuppressAutoMountFailure and recordAutoMountOutcome), so a mount
+// that dies during a short blip neither alerts nor builds up backoff.
+// The first good probe after any failure clears that state and every
+// mount's backoff, so anything that was only failing because we were
+// offline retries immediately.
 func (rm *rcloneManager) networkTick(wasConnected bool) (connected bool) {
 	ok := rm.probeNetwork()
 	connected, rm.probeFailures = nextLinkState(wasConnected, rm.probeFailures, ok)
-	switch {
-	case connected:
-		if !wasConnected {
+	if ok {
+		if !rm.getOfflineSince().IsZero() || !wasConnected {
 			rm.setOfflineSince(time.Time{})
 			rm.backoff.resetAll()
 		}
-		if ok { // a failed probe still within the grace count mounts nothing new
-			rm.autoMountAll()
-		}
-	case wasConnected:
+		rm.autoMountAll()
+		return connected
+	}
+	if rm.getOfflineSince().IsZero() {
 		rm.setOfflineSince(time.Now())
+	}
+	if wasConnected && !connected {
 		rm.unmountAllOnDisconnect()
 	}
 	return connected
