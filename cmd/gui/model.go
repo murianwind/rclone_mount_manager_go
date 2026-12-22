@@ -117,6 +117,20 @@ type rcloneManager struct {
 	userStopped idSet
 	reconnect   idSet
 
+	// cfgUnreadable is set when mounts.json existed but couldn't be read at
+	// startup: rm.cfg then came from the backup or defaults, so persist
+	// must keep the original before writing over it — see persist.
+	cfgUnreadable atomic.Bool
+
+	// onViewsRefreshed, when set (tests only), runs after refreshViews.
+	onViewsRefreshed func()
+
+	// probe replaces the real connectivity check in tests (nil = real).
+	// probeFailures counts failed probes in a row; only the network
+	// monitor's goroutine touches it.
+	probe         func() bool
+	probeFailures int
+
 	// backoff throttles automatic (re)mount attempts for mounts that keep
 	// failing — see automountbackoff.go.
 	backoff backoffTracker
@@ -200,15 +214,52 @@ func (rm *rcloneManager) isRunning(mountID string) bool {
 // persist saves the current config to mounts.json and refreshes every
 // view that shows mount state (the table and the tray menu) — the single
 // place both need to stay in sync, so nothing calls store.Save directly.
+//
+// The views are refreshed even when the save is held back or fails: rm.cfg
+// has already changed, and a stale row (say, a mount just deleted) would
+// keep buttons that act on a mount that no longer exists.
 func (rm *rcloneManager) persist() {
+	defer rm.refreshViews()
+	if !rm.preserveUnreadableConfig() {
+		return
+	}
 	if err := rm.store.Save(rm.cfgSnapshot()); err != nil {
 		rm.logf("ERROR", "[설정] mounts.json 저장 실패: %v", err)
 		rm.revealWindow()
 		dialog.ShowError(err, rm.win)
-		return
 	}
+}
+
+// refreshViews redraws the table and the tray menu from rm.cfg.
+func (rm *rcloneManager) refreshViews() {
 	rm.table.Refresh()
 	rm.refreshTrayMenu()
+	if rm.onViewsRefreshed != nil {
+		rm.onViewsRefreshed()
+	}
+}
+
+// preserveUnreadableConfig reports whether saving may go ahead. After a
+// failed startup read it first copies the original mounts.json aside, and
+// refuses the save for as long as that copy can't be made, so the only
+// good copy of the user's config is never overwritten.
+func (rm *rcloneManager) preserveUnreadableConfig() bool {
+	if !rm.cfgUnreadable.Load() {
+		return true
+	}
+	kept, err := rm.store.PreserveUnreadable(time.Now())
+	if err != nil {
+		rm.logf("ERROR", "[설정] 읽지 못한 mounts.json을 아직 보존할 수 없어 저장하지 않음: %v", err)
+		rm.showGatedInfo("config-unreadable", "설정 저장 보류",
+			"시작할 때 mounts.json을 읽지 못해, 원본을 지키려고 지금은 설정을 저장하지 않았습니다.\n"+
+				"파일을 잡고 있는 프로그램(백업·동기화 등)을 닫은 뒤 다시 시도하거나 프로그램을 다시 시작해 주세요.")
+		return false
+	}
+	rm.cfgUnreadable.Store(false)
+	if kept != "" {
+		rm.logf("WARN", "[설정] 읽지 못했던 mounts.json 원본을 %s 로 보존한 뒤 저장함", kept)
+	}
+	return true
 }
 
 // saveWindowSize records the window's current size so it's restored on

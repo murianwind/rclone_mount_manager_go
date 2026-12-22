@@ -99,7 +99,7 @@ func (rm *rcloneManager) startNetworkMonitor() {
 	go func() {
 		var connected bool
 		rm.guard("network-monitor/init", func() {
-			connected = engine.IsInternetAvailable("8.8.8.8", 53, 3*time.Second)
+			connected = rm.probeNetwork()
 			if connected {
 				rm.setOfflineSince(time.Time{})
 				rm.autoMountAll()
@@ -119,21 +119,57 @@ func (rm *rcloneManager) startNetworkMonitor() {
 	}()
 }
 
+// disconnectAfterFailures is how many polls in a row must fail before the
+// network counts as down. One failed probe (a dropped packet, a slow
+// router) must not unmount every drive mid-transfer.
+const disconnectAfterFailures = 3
+
+// probeNetwork checks connectivity once. rm.probe replaces it in tests.
+func (rm *rcloneManager) probeNetwork() bool {
+	if rm.probe != nil {
+		return rm.probe()
+	}
+	return engine.IsAnyReachable(engine.ConnectivityProbeAddrs, 3*time.Second)
+}
+
+// nextLinkState folds one probe result into the monitor's state. Going
+// offline needs disconnectAfterFailures failed probes in a row; one
+// success brings the link back at once. Pure, for testing.
+func nextLinkState(wasConnected bool, failures int, probeOK bool) (connected bool, newFailures int) {
+	if probeOK {
+		return true, 0
+	}
+	failures++
+	if wasConnected && failures < disconnectAfterFailures {
+		return true, failures
+	}
+	return false, failures
+}
+
 // networkTick runs one poll of the network monitor and returns whether
-// we're connected now. Reconnecting clears every mount's auto-mount
-// backoff, so anything that was only failing because we were offline
-// retries immediately.
+// we're connected now. Only the unmount waits for disconnectAfterFailures
+// failed probes in a row: the first failed probe already counts as
+// "offline" for the mount-failure grace and the backoff (see
+// shouldSuppressAutoMountFailure and recordAutoMountOutcome), so a mount
+// that dies during a short blip neither alerts nor builds up backoff.
+// The first good probe after any failure clears that state and every
+// mount's backoff, so anything that was only failing because we were
+// offline retries immediately.
 func (rm *rcloneManager) networkTick(wasConnected bool) (connected bool) {
-	connected = engine.IsInternetAvailable("8.8.8.8", 53, 3*time.Second)
-	switch {
-	case connected:
-		if !wasConnected {
+	ok := rm.probeNetwork()
+	connected, rm.probeFailures = nextLinkState(wasConnected, rm.probeFailures, ok)
+	if ok {
+		if !rm.getOfflineSince().IsZero() || !wasConnected {
 			rm.setOfflineSince(time.Time{})
 			rm.backoff.resetAll()
 		}
 		rm.autoMountAll()
-	case wasConnected:
+		return connected
+	}
+	if rm.getOfflineSince().IsZero() {
 		rm.setOfflineSince(time.Now())
+	}
+	if wasConnected && !connected {
 		rm.unmountAllOnDisconnect()
 	}
 	return connected

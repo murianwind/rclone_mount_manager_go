@@ -93,3 +93,19 @@ func TestValidateMountLocation(t *testing.T) {
 		}
 	})
 }
+
+func TestDriveLetterCaseInsensitive(t *testing.T) {
+	existing := []engine.Mount{{ID: "1", Remote: "gds", Drive: "Z:"}}
+
+	Scenario(t, "GIVEN 'Z:'가 이미 쓰임 WHEN 'z:'로 새 마운트 저장 THEN 같은 드라이브로 보고 막는다 (#35 회귀 테스트)", func(t *testing.T) {
+		if msg := validateMount(engine.Mount{ID: "2", Remote: "nas", Drive: "z:"}, existing); msg == "" {
+			t.Fatal("대소문자만 다른 드라이브 문자가 통과함")
+		}
+	})
+
+	Scenario(t, "GIVEN 'Z:'가 이미 쓰임 WHEN 'Y:'로 저장 THEN 통과한다 (부정 케이스)", func(t *testing.T) {
+		if msg := validateMount(engine.Mount{ID: "2", Remote: "nas", Drive: "Y:"}, existing); msg != "" {
+			t.Fatalf("다른 드라이브인데 막힘: %s", msg)
+		}
+	})
+}

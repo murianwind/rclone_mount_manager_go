@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -69,5 +71,26 @@ func TestRotatingLog(t *testing.T) {
 				t.Errorf("디렉터리 경로에 쓰면 오류가 나야 하는데 nil이 반환됨")
 			}
 		}()
+	})
+}
+
+func TestRotatingLogConcurrentWrites(t *testing.T) {
+	Scenario(t, "GIVEN 여러 고루틴이 동시에 로그를 씀 WHEN 모두 끝남 THEN 한 줄도 사라지지 않는다 (#34 회귀 테스트)", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.log")
+		const writers = 40
+		var wg sync.WaitGroup
+		for i := 0; i < writers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				_ = RotatingLog{Path: path, MaxLines: 1000}.Write("INFO", fmt.Sprintf("line %d", i))
+			}(i)
+		}
+		wg.Wait()
+
+		data, _ := os.ReadFile(path)
+		if got := strings.Count(string(data), "\n"); got != writers {
+			t.Fatalf("줄 수 = %d, 기대값 %d", got, writers)
+		}
 	})
 }

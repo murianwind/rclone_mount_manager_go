@@ -233,3 +233,44 @@ func (a ScheduleAction) String() string {
 		return "none"
 	}
 }
+
+func TestScheduleEndsAtMidnight(t *testing.T) {
+	night := Schedule{StartHour: 22, EndHour: 24, Days: []int{1}}   // 월 22:00~24:00
+	early := Schedule{StartHour: 0, EndHour: 6, Days: []int{2}}     // 화 00:00~06:00
+	monday2359 := time.Date(2026, 12, 21, 23, 59, 0, 0, time.Local) // 월요일
+
+	Scenario(t, "GIVEN 종료 24:00 WHEN 검증 THEN 저장할 수 있다 (#26)", func(t *testing.T) {
+		if msg := ValidateSchedule(night); msg != "" {
+			t.Fatalf("24:00 종료가 거부됨: %s", msg)
+		}
+	})
+
+	Scenario(t, "GIVEN 22:00~24:00 + 다음 날 00:00~06:00 WHEN 23:59 THEN 일정 안이라 해제되지 않는다 (#26 회귀 테스트)", func(t *testing.T) {
+		if !IsWithinSchedule([]Schedule{night, early}, monday2359) {
+			t.Fatal("23:59 한 분 동안 일정 밖으로 판단됨")
+		}
+		if got := DecideScheduleAction([]Schedule{night, early}, monday2359, true, true); got != ScheduleActionNone {
+			t.Fatalf("23:59에 %v — 해제나 건너뛰기 초기화가 일어나면 안 됨", got)
+		}
+	})
+
+	Scenario(t, "GIVEN 종료 24:30 WHEN 검증 THEN 거부한다 (경계 케이스)", func(t *testing.T) {
+		s := night
+		s.EndMinute = 30
+		if ValidateSchedule(s) == "" {
+			t.Fatal("24:30이 통과함")
+		}
+	})
+
+	Scenario(t, "GIVEN 시작 24시 WHEN 검증 THEN 거부한다 (부정 케이스)", func(t *testing.T) {
+		if ValidateSchedule(Schedule{StartHour: 24, EndHour: 24, Days: []int{1}}) == "" {
+			t.Fatal("시작 24시가 통과함")
+		}
+	})
+
+	Scenario(t, "GIVEN 22:00~24:00과 23:00~24:00 WHEN 겹침 검사 THEN 겹친다", func(t *testing.T) {
+		if !SchedulesOverlap(night, Schedule{StartHour: 23, EndHour: 24, Days: []int{1}}) {
+			t.Fatal("겹침을 못 찾음")
+		}
+	})
+}

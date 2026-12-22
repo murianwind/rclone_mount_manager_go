@@ -443,3 +443,37 @@ func TestIsLeftoverTempName(t *testing.T) {
 		})
 	}
 }
+
+func TestPreserveUnreadable(t *testing.T) {
+	now := time.Date(2026, 12, 23, 6, 0, 0, 0, time.Local)
+
+	Scenario(t, "GIVEN mounts.json을 읽을 수 있게 됨 WHEN 원본 보존 THEN 같은 내용의 복사본을 따로 남긴다 (#21)", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "mounts.json"), []byte(`{"mounts":[{"id":"orig"}]}`), 0o644)
+
+		kept, err := Store{Dir: dir}.PreserveUnreadable(now)
+
+		if err != nil || kept != filepath.Join(dir, "mounts.json.unreadable-20261223_060000") {
+			t.Fatalf("kept=%q err=%v", kept, err)
+		}
+		if data, _ := os.ReadFile(kept); string(data) != `{"mounts":[{"id":"orig"}]}` {
+			t.Errorf("복사본 내용 = %q", data)
+		}
+	})
+
+	Scenario(t, "GIVEN mounts.json을 여전히 읽을 수 없음 WHEN 원본 보존 THEN 오류를 돌려준다 (부정 케이스)", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = os.Mkdir(filepath.Join(dir, "mounts.json"), 0o755) // 읽기 실패를 재현
+
+		if _, err := (Store{Dir: dir}).PreserveUnreadable(now); err == nil {
+			t.Fatal("읽을 수 없는데 오류가 없음")
+		}
+	})
+
+	Scenario(t, "GIVEN mounts.json이 없어짐 WHEN 원본 보존 THEN 남길 것이 없어 빈 경로와 nil이다 (경계 케이스)", func(t *testing.T) {
+		kept, err := Store{Dir: t.TempDir()}.PreserveUnreadable(now)
+		if kept != "" || err != nil {
+			t.Fatalf("kept=%q err=%v", kept, err)
+		}
+	})
+}

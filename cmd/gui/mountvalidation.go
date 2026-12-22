@@ -17,7 +17,8 @@ func validateMount(m engine.Mount, existingMounts []engine.Mount) string {
 		if other.ID == m.ID {
 			continue
 		}
-		if drive != "" && other.Drive == drive {
+		// Windows drive letters and paths are case-insensitive: "z:" is "Z:".
+		if drive != "" && strings.EqualFold(strings.TrimSpace(other.Drive), strings.TrimSpace(drive)) {
 			return "이미 사용 중인 드라이브 문자입니다."
 		}
 		if other.Remote == m.Remote && other.RemotePath == m.RemotePath {

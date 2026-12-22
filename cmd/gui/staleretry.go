@@ -55,8 +55,30 @@ func (rm *rcloneManager) clearStaleMountRetries(mountID string) {
 }
 
 // retryStaleMount waits staleMountRetryDelay, then tries the mount again
-// with the same auto/manual origin as the attempt that just failed.
+// with the same auto/manual origin as the attempt that just failed. The
+// mount is looked up again after the wait: one deleted in the meantime is
+// not mounted (its rclone would have no row to unmount it from), and one
+// edited in the meantime is mounted with its new settings.
 func (rm *rcloneManager) retryStaleMount(m engine.Mount, auto bool) {
 	time.Sleep(staleMountRetryDelay)
-	rm.mountWithOrigin(m, auto)
+	rm.retryStaleMountNow(m.ID, auto)
+}
+
+func (rm *rcloneManager) retryStaleMountNow(id string, auto bool) {
+	latest, ok := rm.mountByID(id)
+	if !ok {
+		rm.logf("INFO", "[마운트] 재시도 대기 중 삭제된 마운트라 다시 시도하지 않음 (%s)", id)
+		return
+	}
+	rm.mountWithOrigin(latest, auto)
+}
+
+// mountByID returns the current config's mount with id.
+func (rm *rcloneManager) mountByID(id string) (engine.Mount, bool) {
+	for _, m := range rm.cfgSnapshot().Mounts {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return engine.Mount{}, false
 }

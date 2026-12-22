@@ -1,6 +1,13 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Murianwind/rclone-manager-go/internal/engine"
+)
 
 func TestIsStaleMountpointError(t *testing.T) {
 	Scenario(t, "GIVEN rclone 오류 상세에 'mountpoint path already exists'가 포함됨 WHEN 판정 THEN stale 마운트포인트 오류로 인식한다", func(t *testing.T) {
@@ -79,6 +86,38 @@ func TestClearStaleMountRetries(t *testing.T) {
 		used, _ := rm.noteStaleMountRetry("m1")
 		if used != 1 {
 			t.Errorf("초기화 후엔 1부터 다시 세야 하는데 %d", used)
+		}
+	})
+}
+
+func TestRetryStaleMountUsesLatestConfig(t *testing.T) {
+	Scenario(t, "GIVEN 재시도 대기 중 마운트를 삭제함 WHEN 재시도 THEN 마운트하지 않는다 (#32 회귀 테스트)", func(t *testing.T) {
+		rm := newTestManager(t)
+		exe := filepath.Join(rm.appDir, "rclone.exe")
+		_ = os.WriteFile(exe, nil, 0o755)
+		rm.cfg.RclonePath = exe
+
+		rm.retryStaleMountNow("gone", true)
+
+		if rm.isRunning("gone") {
+			t.Fatal("삭제된 마운트가 다시 시작됨")
+		}
+		data, _ := os.ReadFile(filepath.Join(rm.appDir, "x.log"))
+		if !strings.Contains(string(data), "삭제된 마운트라 다시 시도하지 않음") {
+			t.Errorf("로그에 이유가 없음: %s", data)
+		}
+	})
+
+	Scenario(t, "GIVEN 재시도 대기 중 리모트를 바꿔 저장함 WHEN 재시도 THEN 바뀐 설정으로 마운트를 시도한다 (#32 회귀 테스트)", func(t *testing.T) {
+		rm := newTestManager(t, engine.Mount{ID: "a", Remote: "edited", RemotePath: "new"})
+		// rclone 경로가 없어 시도는 "rclone.exe를 찾을 수 없음"으로 끝나고,
+		// 그 로그에 시도한 마운트의 리모트가 남는다.
+
+		rm.retryStaleMountNow("a", true)
+
+		data, _ := os.ReadFile(filepath.Join(rm.appDir, "x.log"))
+		if !strings.Contains(string(data), "edited:new") {
+			t.Errorf("최신 설정으로 시도하지 않음: %s", data)
 		}
 	})
 }
