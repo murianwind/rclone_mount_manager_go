@@ -136,7 +136,7 @@ func TestStartupAutoMountOption(t *testing.T) {
 		}
 	})
 
-	Scenario(t, "GIVEN 옵션이 꺼진 상태에서 a(자동)는 꺼져 있고 m(수동)만 마운트돼 있음 WHEN 네트워크가 끊겼다가 다시 연결 THEN 끊기기 직전 마운트돼 있던 m만 다시 마운트 대상이다 (사용자 결정 Q12)", func(t *testing.T) {
+	Scenario(t, "GIVEN 옵션 꺼짐, m(수동)만 마운트됨 WHEN 끊김 뒤 재연결 THEN 끊기기 직전 마운트돼 있던 m만 대상이다 (Q12)", func(t *testing.T) {
 		rm := newTestManager(t, auto, manual)
 		rm.cfg.AutoMount = false
 		markRunning(rm, "m")
