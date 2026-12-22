@@ -99,7 +99,7 @@ func (rm *rcloneManager) startNetworkMonitor() {
 	go func() {
 		var connected bool
 		rm.guard("network-monitor/init", func() {
-			connected = engine.IsInternetAvailable("8.8.8.8", 53, 3*time.Second)
+			connected = rm.probeNetwork()
 			if connected {
 				rm.setOfflineSince(time.Time{})
 				rm.autoMountAll()
@@ -119,19 +119,49 @@ func (rm *rcloneManager) startNetworkMonitor() {
 	}()
 }
 
+// disconnectAfterFailures is how many polls in a row must fail before the
+// network counts as down. One failed probe (a dropped packet, a slow
+// router) must not unmount every drive mid-transfer.
+const disconnectAfterFailures = 3
+
+// probeNetwork checks connectivity once. rm.probe replaces it in tests.
+func (rm *rcloneManager) probeNetwork() bool {
+	if rm.probe != nil {
+		return rm.probe()
+	}
+	return engine.IsAnyReachable(engine.ConnectivityProbeAddrs, 3*time.Second)
+}
+
+// nextLinkState folds one probe result into the monitor's state. Going
+// offline needs disconnectAfterFailures failed probes in a row; one
+// success brings the link back at once. Pure, for testing.
+func nextLinkState(wasConnected bool, failures int, probeOK bool) (connected bool, newFailures int) {
+	if probeOK {
+		return true, 0
+	}
+	failures++
+	if wasConnected && failures < disconnectAfterFailures {
+		return true, failures
+	}
+	return false, failures
+}
+
 // networkTick runs one poll of the network monitor and returns whether
 // we're connected now. Reconnecting clears every mount's auto-mount
 // backoff, so anything that was only failing because we were offline
 // retries immediately.
 func (rm *rcloneManager) networkTick(wasConnected bool) (connected bool) {
-	connected = engine.IsInternetAvailable("8.8.8.8", 53, 3*time.Second)
+	ok := rm.probeNetwork()
+	connected, rm.probeFailures = nextLinkState(wasConnected, rm.probeFailures, ok)
 	switch {
 	case connected:
 		if !wasConnected {
 			rm.setOfflineSince(time.Time{})
 			rm.backoff.resetAll()
 		}
-		rm.autoMountAll()
+		if ok { // a failed probe still within the grace count mounts nothing new
+			rm.autoMountAll()
+		}
 	case wasConnected:
 		rm.setOfflineSince(time.Now())
 		rm.unmountAllOnDisconnect()

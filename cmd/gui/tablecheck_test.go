@@ -8,15 +8,6 @@ import (
 	"github.com/Murianwind/rclone-manager-go/internal/engine"
 )
 
-func mountByID(rm *rcloneManager, id string) (engine.Mount, bool) {
-	for _, m := range rm.cfgSnapshot().Mounts {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	return engine.Mount{}, false
-}
-
 func TestReusedAutoCheckCell(t *testing.T) {
 	a := engine.Mount{ID: "a", Remote: "gds", AutoMount: false}
 	b := engine.Mount{ID: "b", Remote: "nas", AutoMount: true}
@@ -28,7 +19,7 @@ func TestReusedAutoCheckCell(t *testing.T) {
 
 		rm.updateMountRowCell(colAuto, cell, b, false)
 
-		got, _ := mountByID(rm, "a")
+		got, _ := rm.mountByID("a")
 		if got.AutoMount {
 			t.Fatalf("b 행을 그렸을 뿐인데 a의 자동 설정이 켜짐")
 		}
@@ -42,8 +33,8 @@ func TestReusedAutoCheckCell(t *testing.T) {
 
 		rm.cellCheck(cell).SetChecked(false)
 
-		gotA, _ := mountByID(rm, "a")
-		gotB, _ := mountByID(rm, "b")
+		gotA, _ := rm.mountByID("a")
+		gotB, _ := rm.mountByID("b")
 		if gotA.AutoMount || gotB.AutoMount {
 			t.Fatalf("b만 꺼져야 함: a=%v b=%v", gotA.AutoMount, gotB.AutoMount)
 		}
@@ -57,7 +48,7 @@ func TestReusedAutoCheckCell(t *testing.T) {
 
 		rm.cellCheck(cell).SetChecked(true)
 
-		if _, found := mountByID(rm, "a"); found {
+		if _, found := rm.mountByID("a"); found {
 			t.Fatalf("삭제한 마운트 a가 다시 추가됨")
 		}
 	})

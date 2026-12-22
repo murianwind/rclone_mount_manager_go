@@ -93,6 +93,7 @@ func main() {
 
 	cfg, err := rm.store.Load()
 	if err != nil {
+		rm.cfgUnreadable.Store(true)
 		rm.logf("ERROR", "[설정] mounts.json 로드 실패: %v", err)
 		rm.revealWindow()
 		dialog.ShowError(err, win)

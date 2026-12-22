@@ -106,3 +106,14 @@ func TestMountFromForm(t *testing.T) {
 		}
 	})
 }
+
+func TestUnsupportedFlagsMessage(t *testing.T) {
+	Scenario(t, "GIVEN 플래그가 아닌 토큰 WHEN 안내 문구 THEN 그 토큰과 올바른 형식을 알려 준다 (#29)", func(t *testing.T) {
+		msg := unsupportedFlagsMessage([]string{"bwlimit", "10M"})
+		for _, want := range []string{"bwlimit 10M", "--이름 값", "-v"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%q가 없음: %q", want, msg)
+			}
+		}
+	})
+}

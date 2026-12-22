@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -50,5 +53,44 @@ func TestCfgConcurrentAccess(t *testing.T) {
 		}()
 
 		wg.Wait()
+	})
+}
+
+func TestPersistKeepsUnreadableOriginal(t *testing.T) {
+	Scenario(t, "GIVEN 시작할 때 읽지 못한 mounts.json이 아직 잠겨 있음 WHEN 설정 저장 THEN 원본을 덮어쓰지 않는다 (#21 회귀 테스트)", func(t *testing.T) {
+		rm := newTestManager(t)
+		cfgPath := filepath.Join(rm.appDir, "mounts.json")
+		_ = os.Mkdir(cfgPath, 0o755) // 읽을 수 없는 상태를 재현
+		rm.cfgUnreadable.Store(true)
+
+		rm.persist()
+
+		if info, err := os.Stat(cfgPath); err != nil || !info.IsDir() {
+			t.Fatal("읽을 수 없는 원본 자리에 저장함")
+		}
+		if !rm.cfgUnreadable.Load() {
+			t.Fatal("보존하지 못했는데 저장 막기가 풀림")
+		}
+	})
+
+	Scenario(t, "GIVEN 읽지 못했던 원본을 이제 읽을 수 있음 WHEN 설정 저장 THEN 원본을 따로 남긴 뒤 저장한다 (#21 회귀 테스트)", func(t *testing.T) {
+		rm := newTestManager(t, engine.Mount{ID: "new", Remote: "gds"})
+		cfgPath := filepath.Join(rm.appDir, "mounts.json")
+		_ = os.WriteFile(cfgPath, []byte(`{"mounts":[{"id":"orig"}]}`), 0o644)
+		rm.cfgUnreadable.Store(true)
+
+		rm.persist()
+		rm.persist() // 두 번째 저장이 .bak까지 바꿔도 원본 복사본은 남아야 함
+
+		kept, _ := filepath.Glob(filepath.Join(rm.appDir, "mounts.json.unreadable-*"))
+		if len(kept) != 1 {
+			t.Fatalf("원본 복사본이 %d개", len(kept))
+		}
+		if data, _ := os.ReadFile(kept[0]); !strings.Contains(string(data), `"orig"`) {
+			t.Errorf("복사본에 원본이 없음: %s", data)
+		}
+		if data, _ := os.ReadFile(cfgPath); !strings.Contains(string(data), `"new"`) {
+			t.Errorf("현재 설정이 저장되지 않음: %s", data)
+		}
 	})
 }

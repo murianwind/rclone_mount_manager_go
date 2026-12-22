@@ -79,6 +79,11 @@ func (rm *rcloneManager) showMountDialog(existing *engine.Mount, prefillRemote s
 			return
 		}
 
+		if _, bad := engine.ParseExtraFlags(extraFlagsEntry.Text); len(bad) > 0 {
+			dialog.ShowInformation("알림", unsupportedFlagsMessage(bad), rm.win)
+			return
+		}
+
 		m := mountFromForm(existing,
 			remoteEntry.Text, pathEntry.Text, driveEntry.Text,
 			cacheDirEntry.Text, cacheModeSelect.Selected, extraFlagsEntry.Text)
@@ -101,6 +106,13 @@ func (rm *rcloneManager) showMountDialog(existing *engine.Mount, prefillRemote s
 	d = dialog.NewCustomWithoutButtons(mountDialogTitle(existing != nil), content, rm.win)
 	d.Resize(fyne.NewSize(460, 500))
 	d.Show()
+}
+
+// unsupportedFlagsMessage tells the user which part of 추가 플래그 isn't
+// under any flag, instead of silently dropping it on save.
+func unsupportedFlagsMessage(tokens []string) string {
+	return "추가 플래그에서 이해하지 못한 부분이 있습니다: " + strings.Join(tokens, " ") +
+		"\n플래그는 --이름 값 또는 --이름=값 형식으로, 짧은 플래그는 -v처럼 적어 주세요."
 }
 
 // wrapEntry turns a single-line Entry into one that word-wraps and scrolls

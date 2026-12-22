@@ -4,8 +4,17 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
+
+// logMu serialises Write across every RotatingLog value in the process.
+// Write reads the whole file and writes it back, so two goroutines
+// logging at once (several mounts stopping together, a shutdown) would
+// otherwise each drop the other's line. RotatingLog is a plain value type
+// that gets copied around, so the lock can't live in it — same reason as
+// config.go's saveMu.
+var logMu sync.Mutex
 
 // RotatingLog appends timestamped lines to a log file, keeping at most
 // MaxLines lines (oldest lines are dropped first). Direct port of
@@ -22,6 +31,9 @@ type RotatingLog struct {
 // never meant to be fatal, so callers should generally ignore it, e.g.
 // "_ = myLog.Write(...)".
 func (l RotatingLog) Write(level, message string) error {
+	logMu.Lock()
+	defer logMu.Unlock()
+
 	timestamp := time.Now().Format("2006-01-02 15:04:05")
 	line := fmt.Sprintf("%s %-5s %s\n", timestamp, level, message)
 

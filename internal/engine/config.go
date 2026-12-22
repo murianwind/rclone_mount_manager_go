@@ -111,6 +111,28 @@ func (s Store) Load() (Config, error) {
 	return DefaultConfig(), nil
 }
 
+// PreserveUnreadable copies mounts.json, as it is on disk now, to
+// mounts.json.unreadable-<timestamp> so a later Save can't overwrite the
+// only copy of a config that Load couldn't read (Save replaces mounts.json
+// and, one save later, mounts.json.bak too). It returns the copy's path, or
+// "" when mounts.json no longer exists and there is nothing to keep. An
+// error means the file still can't be read, so nothing should be saved
+// over it yet.
+func (s Store) PreserveUnreadable(now time.Time) (string, error) {
+	data, err := os.ReadFile(s.configPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(s.Dir, "mounts.json.unreadable-"+now.Format("20060102_150405"))
+	if err := writeFileAtomic(dst, data); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 // loadWithoutPrimary picks the config to start from when mounts.json exists
 // but can't be read. It never writes, so the unreadable file stays intact.
 func (s Store) loadWithoutPrimary() Config {

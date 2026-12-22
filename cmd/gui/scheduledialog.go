@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -28,26 +29,21 @@ var weekdayShortLabels = [7]string{"일", "월", "화", "수", "목", "금", "�
 // shows what's wrong and leaves the dialog open instead of discarding
 // everything the user just entered.
 func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
-	schedules := cloneSchedules(m.Schedules) // 작업용 복사본 (Days까지 새로 복사)
+	drafts := draftsFromSchedules(m.Schedules) // 작업용 복사본 (Days까지 새로 복사)
 
 	rowsBox := container.NewVBox()
 	var refreshRows func()
 
-	addRow := func(s engine.Schedule) {
-		idx := len(schedules)
-		schedules = append(schedules, s)
-
-		selectedDays := func() map[int]bool {
-			set := make(map[int]bool, 7)
-			for _, d := range schedules[idx].Days {
-				set[d] = true
-			}
-			return set
-		}
+	addRow := func(dr scheduleDraft) {
+		idx := len(drafts)
+		drafts = append(drafts, dr)
 
 		var dayButtons [7]*widget.Button
 		refreshDayStyles := func() {
-			sel := selectedDays()
+			sel := make(map[int]bool, 7)
+			for _, d := range drafts[idx].days {
+				sel[d] = true
+			}
 			for d, b := range dayButtons {
 				if sel[d] {
 					b.Importance = widget.HighImportance
@@ -57,43 +53,39 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 				b.Refresh()
 			}
 		}
-		toggleDay := func(d int) {
-			schedules[idx].Days = toggledDays(schedules[idx].Days, d)
-			refreshDayStyles()
-		}
 
 		dayRow := container.NewHBox()
 		for d := 0; d < 7; d++ {
 			d := d
-			b := widget.NewButton(weekdayShortLabels[d], func() { toggleDay(d) })
+			b := widget.NewButton(weekdayShortLabels[d], func() {
+				drafts[idx].days = toggledDays(drafts[idx].days, d)
+				refreshDayStyles()
+			})
 			dayButtons[d] = b
 			dayRow.Add(b)
 		}
 		allBtn := widget.NewButton("매일", func() {
-			schedules[idx].Days = []int{0, 1, 2, 3, 4, 5, 6}
+			drafts[idx].days = []int{0, 1, 2, 3, 4, 5, 6}
 			refreshDayStyles()
 		})
 		dayRow.Add(allBtn)
 		refreshDayStyles()
 
-		startHour := widget.NewEntry()
-		startHour.SetText(fmt.Sprintf("%02d", schedules[idx].StartHour))
-		startHour.OnChanged = func(v string) { schedules[idx].StartHour, _ = strconv.Atoi(v) }
-
-		startMinute := widget.NewEntry()
-		startMinute.SetText(fmt.Sprintf("%02d", schedules[idx].StartMinute))
-		startMinute.OnChanged = func(v string) { schedules[idx].StartMinute, _ = strconv.Atoi(v) }
-
-		endHour := widget.NewEntry()
-		endHour.SetText(fmt.Sprintf("%02d", schedules[idx].EndHour))
-		endHour.OnChanged = func(v string) { schedules[idx].EndHour, _ = strconv.Atoi(v) }
-
-		endMinute := widget.NewEntry()
-		endMinute.SetText(fmt.Sprintf("%02d", schedules[idx].EndMinute))
-		endMinute.OnChanged = func(v string) { schedules[idx].EndMinute, _ = strconv.Atoi(v) }
+		// 입력한 글자를 그대로 보관했다가 저장할 때 숫자로 바꾼다 —
+		// 숫자가 아닌 값이 조용히 0(자정)으로 저장되지 않도록.
+		timeEntry := func(text string, set func(string)) *widget.Entry {
+			e := widget.NewEntry()
+			e.SetText(text)
+			e.OnChanged = set
+			return e
+		}
+		startHour := timeEntry(drafts[idx].startHour, func(v string) { drafts[idx].startHour = v })
+		startMinute := timeEntry(drafts[idx].startMinute, func(v string) { drafts[idx].startMinute = v })
+		endHour := timeEntry(drafts[idx].endHour, func(v string) { drafts[idx].endHour = v })
+		endMinute := timeEntry(drafts[idx].endMinute, func(v string) { drafts[idx].endMinute = v })
 
 		removeBtn := widget.NewButton("삭제", func() {
-			schedules = append(schedules[:idx], schedules[idx+1:]...)
+			drafts = append(drafts[:idx], drafts[idx+1:]...)
 			refreshRows()
 		})
 
@@ -107,25 +99,25 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 
 	refreshRows = func() {
 		rowsBox.Objects = nil
-		saved := schedules
-		schedules = nil
-		for _, s := range saved {
-			addRow(s)
+		saved := drafts
+		drafts = nil
+		for _, dr := range saved {
+			addRow(dr)
 		}
 		rowsBox.Refresh()
 	}
 
-	if len(schedules) == 0 {
-		addRow(defaultNewSchedule())
+	if len(drafts) == 0 {
+		addRow(draftFromSchedule(defaultNewSchedule()))
 	} else {
 		refreshRows()
 	}
 
 	addEntryBtn := widget.NewButton("+ 일정 추가", func() {
-		addRow(defaultNewSchedule())
+		addRow(draftFromSchedule(defaultNewSchedule()))
 	})
 
-	hint := widget.NewLabel("시·분은 24시간제 숫자로 입력해 주세요 (예: 오후 6시는 18로)")
+	hint := widget.NewLabel("시·분은 24시간제 숫자로 입력해 주세요 (예: 오후 6시는 18로, 자정까지는 종료 24:00)")
 	hint.TextStyle = fyne.TextStyle{Italic: true}
 
 	scroll := container.NewVScroll(rowsBox)
@@ -134,7 +126,11 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 
 	var d dialog.Dialog
 	saveBtn := widget.NewButton("저장", func() {
-		if msg := validateScheduleList(schedules); msg != "" {
+		schedules, msg := schedulesFromDrafts(drafts)
+		if msg == "" {
+			msg = validateScheduleList(schedules)
+		}
+		if msg != "" {
 			dialog.ShowInformation("일정 확인", msg, rm.win)
 			return
 		}
@@ -151,17 +147,71 @@ func (rm *rcloneManager) showScheduleDialog(m engine.Mount) {
 	d.Show()
 }
 
-// cloneSchedules deep-copies schedules, Days included. The schedule dialog
-// edits this copy; a shallow copy would share each Days array with the
-// live config, so toggling a day would change (and corrupt) the saved
-// schedule even when the dialog is cancelled.
-func cloneSchedules(schedules []engine.Schedule) []engine.Schedule {
-	out := make([]engine.Schedule, len(schedules))
+// scheduleDraft is one schedule row as the dialog edits it: the days, and
+// the four time boxes exactly as typed. Keeping the text (instead of
+// parsing on every keystroke and dropping errors) lets 저장 say which box
+// holds something that isn't a number.
+type scheduleDraft struct {
+	days                                       []int
+	startHour, startMinute, endHour, endMinute string
+}
+
+func draftFromSchedule(s engine.Schedule) scheduleDraft {
+	return scheduleDraft{
+		days:        append([]int(nil), s.Days...),
+		startHour:   fmt.Sprintf("%02d", s.StartHour),
+		startMinute: fmt.Sprintf("%02d", s.StartMinute),
+		endHour:     fmt.Sprintf("%02d", s.EndHour),
+		endMinute:   fmt.Sprintf("%02d", s.EndMinute),
+	}
+}
+
+// draftsFromSchedules makes one draft per schedule, copying each Days
+// slice so the dialog never writes into the live config.
+func draftsFromSchedules(schedules []engine.Schedule) []scheduleDraft {
+	out := make([]scheduleDraft, len(schedules))
 	for i, s := range schedules {
-		s.Days = append([]int(nil), s.Days...)
-		out[i] = s
+		out[i] = draftFromSchedule(s)
 	}
 	return out
+}
+
+// schedule parses the draft. msg names the first box that isn't a whole
+// number (empty included), or is "" when all four parse.
+func (dr scheduleDraft) schedule() (engine.Schedule, string) {
+	s := engine.Schedule{Days: append([]int(nil), dr.days...)}
+	fields := []struct {
+		label string
+		text  string
+		dst   *int
+	}{
+		{"시작 시", dr.startHour, &s.StartHour},
+		{"시작 분", dr.startMinute, &s.StartMinute},
+		{"종료 시", dr.endHour, &s.EndHour},
+		{"종료 분", dr.endMinute, &s.EndMinute},
+	}
+	for _, f := range fields {
+		n, err := strconv.Atoi(strings.TrimSpace(f.text))
+		if err != nil {
+			return engine.Schedule{}, f.label + "에 숫자를 입력해 주세요."
+		}
+		*f.dst = n
+	}
+	return s, ""
+}
+
+// schedulesFromDrafts parses every draft, stopping at the first one that
+// doesn't parse and saying which entry and box it is.
+func schedulesFromDrafts(drafts []scheduleDraft) ([]engine.Schedule, string) {
+	out := make([]engine.Schedule, 0, len(drafts))
+	for i, dr := range drafts {
+		s, msg := dr.schedule()
+		if msg != "" {
+			return nil, fmt.Sprintf("%d번째 항목: %s", i+1, msg)
+		}
+		out = append(out, s)
+	}
+	return out, ""
 }
 
 // toggledDays returns a new slice with day d removed if present, else

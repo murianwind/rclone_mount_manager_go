@@ -5,8 +5,10 @@ import "time"
 // Schedule is one "이 요일들의 이 시간대엔 마운트돼 있어야 한다" rule.
 // Intentionally day-scoped (never crosses midnight) — the recommended way
 // to express an overnight window is two adjacent Schedules, e.g.
-// 22:00–23:59 + 00:00–06:00, which keeps every comparison a same-day
-// time-of-day comparison with no wraparound arithmetic anywhere.
+// 22:00–24:00 + 00:00–06:00, which keeps every comparison a same-day
+// time-of-day comparison with no wraparound arithmetic anywhere. The end
+// may be 24:00 (midnight, the end of the day) so such a pair leaves no
+// gap at 23:59.
 type Schedule struct {
 	StartHour   int   `json:"start_hour"`
 	StartMinute int   `json:"start_minute"`
@@ -24,11 +26,14 @@ func (s Schedule) endMinutes() int   { return s.EndHour*60 + s.EndMinute }
 // others — see SchedulesOverlap for that). Returns "" if valid, else a
 // user-facing message naming the problem.
 func ValidateSchedule(s Schedule) string {
-	if s.StartHour < 0 || s.StartHour > 23 || s.EndHour < 0 || s.EndHour > 23 {
-		return "시는 0~23 사이여야 합니다."
+	if s.StartHour < 0 || s.StartHour > 23 || s.EndHour < 0 || s.EndHour > 24 {
+		return "시작 시는 0~23, 종료 시는 0~24 사이여야 합니다."
 	}
 	if s.StartMinute < 0 || s.StartMinute > 59 || s.EndMinute < 0 || s.EndMinute > 59 {
 		return "분은 0~59 사이여야 합니다."
+	}
+	if s.EndHour == 24 && s.EndMinute != 0 {
+		return "종료 시각은 24:00까지만 입력할 수 있습니다."
 	}
 	if len(s.Days) == 0 {
 		return "요일을 하나 이상 선택해 주세요."
