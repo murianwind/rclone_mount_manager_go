@@ -116,8 +116,11 @@ jobs:
           TOTAL_PCT=$(go tool cover -func=coverage.out | tail -1 | awk '{print $NF}')
           echo "**전체 구문 커버리지: ${TOTAL_PCT}**" >> $GITHUB_STEP_SUMMARY
 
+      # Dependabot이 연 PR의 실행에는 OIDC 토큰(id-token: write)이 주어지지
+      # 않아 업로드가 실패하고, fail_ci_if_error 때문에 CI 전체가 실패한다.
+      # 커버리지는 사람이 연 PR과 main push에서 올리면 충분하다.
       - name: Upload Coverage to Codecov
-        if: always() && hashFiles('coverage.out') != ''
+        if: always() && hashFiles('coverage.out') != '' && github.actor != 'dependabot[bot]'
         uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238 # v4.6.0
         with:
           files: ./coverage.out
