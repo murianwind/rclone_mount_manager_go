@@ -5,6 +5,7 @@ name: Release
 # main 을 그 커밋으로 옮긴다.
 # - 새 버전: 지난 정식 릴리스(버전이 가장 높은 것)와 cmd/gui/main.go 의 appVersion 중 높은 쪽에서
 #   고른 단위(patch·minor·major)만큼 올린다(.github/scripts/next-version.sh). 태그는 v<새 버전>.
+#   appVersion 읽기·바꾸기는 .github/scripts/set-app-version.sh 가 한다(CRLF 체크아웃도 처리).
 # - 릴리스 제목은 "v<새 버전> - <제목>"(제목을 비우면 버전만), 본문은 노트 그대로다.
 #   웹 화면의 입력란은 한 줄이라, 여러 줄 노트는 gh workflow run 이나 API 로 넣는다.
 # - 노트가 비었거나, 같은 태그가 이미 있거나, 지난 릴리스 이후 바뀐 내용(appVersion 제외)이 없거나,
@@ -87,7 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUMP: ${{ inputs.bump }}
         run: |
-          old="$(sed -n -E 's/^const appVersion = "([^"]*)"$/\1/p' "$VERSION_FILE")"
+          old="$(bash .github/scripts/set-app-version.sh "$VERSION_FILE")"
           # 초안·사전 릴리스를 뺀 정식 릴리스 태그. 형식 거르기와 버전 순 고르기는 스크립트가 한다.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               --jq '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name' > "$RUNNER_TEMP/tags.txt"
@@ -190,12 +191,12 @@ jobs:
           }
 
       # 버전 커밋과 같은 내용이 되도록 appVersion 줄만 바꿔서 빌드한다.
+      # (Windows 체크아웃은 CRLF 일 수 있다. 스크립트가 줄 끝을 그대로 둔다.)
       - name: Set appVersion in the build tree
         env:
           VERSION: ${{ needs.release-prepare.outputs.version }}
         run: |
-          sed -i -E "s/^const appVersion = \".*\"$/const appVersion = \"${VERSION}\"/" "$VERSION_FILE"
-          grep -q "^const appVersion = \"${VERSION}\"$" "$VERSION_FILE"
+          bash .github/scripts/set-app-version.sh "$VERSION_FILE" "$VERSION"
           git diff --stat
 
       - name: Build with go build
@@ -245,9 +246,7 @@ jobs:
       - name: Set appVersion
         env:
           VERSION: ${{ needs.release-prepare.outputs.version }}
-        run: |
-          sed -i -E "s/^const appVersion = \".*\"$/const appVersion = \"${VERSION}\"/" "$VERSION_FILE"
-          grep -q "^const appVersion = \"${VERSION}\"$" "$VERSION_FILE"
+        run: bash .github/scripts/set-app-version.sh "$VERSION_FILE" "$VERSION"
 
       - name: 버전 커밋 만들기
         id: commit

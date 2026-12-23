@@ -129,7 +129,9 @@ jobs:
           use_oidc: true
 
       - name: Release version script tests
-        run: bash .github/scripts/next-version_test.sh
+        run: |
+          bash .github/scripts/next-version_test.sh
+          bash .github/scripts/set-app-version_test.sh
 
       - name: Windows cross-compile check (engine only)
         run: GOOS=windows GOARCH=amd64 go build -o /tmp/RcloneManager.exe ./internal/...
