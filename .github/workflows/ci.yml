@@ -21,7 +21,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.27"
 
       - name: install Fyne build deps
         run: |
@@ -135,7 +135,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.27"
 
       - name: ensure a C compiler is available (Fyne needs cgo)
         shell: pwsh

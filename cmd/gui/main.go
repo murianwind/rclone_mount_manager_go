@@ -108,14 +108,7 @@ func main() {
 	rm.startScheduleMonitor()
 	enforceMinWindowSize(win)
 
-	win.SetCloseIntercept(func() {
-		fyne.Do(func() {
-			rm.saveWindowSize()
-			rm.selectedRow = -1
-			rm.table.Refresh()
-			win.Hide()
-		})
-	})
+	rm.installCloseIntercept()
 
 	// Everything below needs Fyne's event loop to actually be running, so it
 	// lives in the app-started hook (which runs on the main thread, before
@@ -128,13 +121,17 @@ func main() {
 	//     doing it before Run() could block main() so the message loop never
 	//     started (Windows logged "Application Hang: Top level window is
 	//     idle").
-	//   - the two update checks need the loop for their dialogs.
+	//   - the two update checks need the loop for their dialogs. They run
+	//     again whenever the window comes back from the tray (see
+	//     updatecheck.go).
 	startMode := windowStartModeFor(rm.cfgSnapshot().StartMinimized)
+	if startMode != startWindowShown {
+		rm.markWindowHidden()
+	}
 	fyneApp.Lifecycle().SetOnStarted(func() {
 		prepareNativeWindow(win, startMode)
 		rm.setupTray(fyneApp)
-		rm.checkForUpdate(false)
-		rm.checkRcloneUpdate(false)
+		rm.checkUpdatesQuietly()
 	})
 
 	if startMode == startWindowShown {

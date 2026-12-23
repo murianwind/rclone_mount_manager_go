@@ -21,7 +21,12 @@ import (
 // (a routine background check) stays quiet unless there's something to
 // offer — same split as checkForUpdate for the app itself.
 func (rm *rcloneManager) checkRcloneUpdate(manual bool) {
+	end, ok := beginCheck(&rm.rcloneCheckBusy, &rm.rcloneInstalling, manual)
+	if !ok {
+		return
+	}
 	go rm.guard("rclone-update-check", func() {
+		defer end()
 		latest, err := engine.FetchLatestReleaseTag(nil, engine.RcloneReleaseAPI)
 		if err != nil {
 			rm.logf("ERROR", "[버전] rclone 릴리스 조회 실패: %v", err)
@@ -66,18 +71,22 @@ func (rm *rcloneManager) checkRcloneUpdate(manual bool) {
 
 		active := rm.activeMountsSnapshot()
 		fyne.Do(func() {
-			rm.revealWindow()
 			rm.rcloneUpdateAvailable = true
 			rm.updateTrayTooltip()
 			msg := fmt.Sprintf("rclone v%s → v%s로 업데이트할까요?", local, latest)
 			if len(active) > 0 {
 				msg += "\n\n현재 마운트 중인 드라이브가 있습니다 — 업데이트 전 모두 해제하고, 완료 후 자동으로 다시 마운트합니다."
 			}
-			dialog.ShowConfirm("rclone 업데이트", msg, func(yes bool) {
-				if yes {
-					rm.installOrUpdateRclone(latest)
-				}
-			}, rm.win)
+			if !shouldOffer(manual, &rm.rcloneInstalling) {
+				return
+			}
+			rm.showOffer(rcloneUpdateOfferKey, func() dialog.Dialog {
+				return dialog.NewConfirm("rclone 업데이트", msg, func(yes bool) {
+					if yes {
+						rm.installOrUpdateRclone(latest)
+					}
+				}, rm.win)
+			})
 		})
 	})
 }
@@ -180,7 +189,9 @@ func (rm *rcloneManager) installOrUpdateRclone(version string) {
 	destDir := rcloneInstallDir(rm.appDir, rm.cfgSnapshot().RclonePath)
 	newPath := filepath.Join(destDir, "rclone.exe")
 
+	rm.rcloneInstalling.Store(true)
 	go rm.guard("rclone-install", func() {
+		defer rm.rcloneInstalling.Store(false)
 		var progress *dialog.CustomDialog
 		showProgress := func(text string) {
 			fyne.Do(func() {

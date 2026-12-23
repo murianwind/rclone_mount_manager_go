@@ -20,7 +20,12 @@ const updateAssetName = "RcloneManager.zip"
 // silent startup check), nothing is shown unless an update is found —
 // mirrors the Python version's quiet periodic check.
 func (rm *rcloneManager) checkForUpdate(manual bool) {
+	end, ok := beginCheck(&rm.appCheckBusy, &rm.appUpdating, manual)
+	if !ok {
+		return
+	}
 	go rm.guard("app-update-check", func() {
+		defer end()
 		rm.logf("INFO", "[업데이트] 확인 시작 (현재 v%s)", appVersion)
 		rel, err := engine.FetchLatestRelease(nil, engine.AppReleaseAPI)
 		if err != nil {
@@ -53,21 +58,25 @@ func (rm *rcloneManager) checkForUpdate(manual bool) {
 		rm.logf("INFO", "[업데이트] v%s 다운로드 가능, 확인창 표시", rel.Version)
 
 		fyne.Do(func() {
-			rm.revealWindow()
 			rm.appUpdateAvailable = true
 			rm.updateTrayTooltip()
-			rm.showUpdateConfirmDialog(rel.Version, rel.Body, func() {
-				rm.performUpdate(asset, sums)
+			if !shouldOffer(manual, &rm.appUpdating) {
+				return
+			}
+			rm.showOffer(appUpdateOfferKey, func() dialog.Dialog {
+				return rm.newUpdateConfirmDialog(rel.Version, rel.Body, func() {
+					rm.performUpdate(asset, sums)
+				})
 			})
 		})
 	})
 }
 
-// showUpdateConfirmDialog shows the release notes in a scrollable area
+// newUpdateConfirmDialog builds a dialog with the release notes in a scrollable area
 // (dialog.ShowConfirm's plain message can't scroll, so a long release
 // body would either overflow the screen or have to be truncated — this
 // lets it be read in full instead).
-func (rm *rcloneManager) showUpdateConfirmDialog(version, body string, onConfirm func()) {
+func (rm *rcloneManager) newUpdateConfirmDialog(version, body string, onConfirm func()) dialog.Dialog {
 	label := widget.NewLabel(formatUpdateConfirmMessage(version, body))
 	label.Wrapping = fyne.TextWrapWord
 	scroll := container.NewVScroll(label)
@@ -87,7 +96,7 @@ func (rm *rcloneManager) showUpdateConfirmDialog(version, body string, onConfirm
 	content := container.NewBorder(nil, container.NewHBox(noBtn, yesBtn), nil, nil, scroll)
 	d = dialog.NewCustomWithoutButtons("업데이트 가능", content, rm.win)
 	d.Resize(fyne.NewSize(460, 380))
-	d.Show()
+	return d
 }
 
 // formatUpdateConfirmMessage builds the update-confirm dialog's message,
@@ -150,7 +159,15 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 		widget.NewLabel("새 버전을 다운로드하고 있습니다..."), rm.win)
 	progress.Show()
 
+	rm.appUpdating.Store(true)
 	go rm.guard("app-update", func() {
+		// Cleared only on failure: on success this process is about to quit.
+		applied := false
+		defer func() {
+			if !applied {
+				rm.appUpdating.Store(false)
+			}
+		}()
 		newExe, err := engine.DownloadAppUpdate(nil, rm.appDir, asset, sums)
 		if err != nil {
 			rm.logf("ERROR", "[업데이트] 다운로드/검증/추출 실패: %v", err)
@@ -191,6 +208,7 @@ func (rm *rcloneManager) performUpdate(asset, sums engine.ReleaseAsset) {
 			fyne.Do(func() { progress.Hide(); rm.revealWindow(); dialog.ShowError(err, rm.win) })
 			return
 		}
+		applied = true
 		rm.logf("INFO", "[업데이트] 적용 완료, 재시작함")
 		fyne.Do(func() {
 			progress.Hide()
