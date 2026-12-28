@@ -62,7 +62,7 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	rm.active[m.ID] = running
 	rm.activeMu.Unlock()
 
-	if err := cmd.Start(); err != nil {
+	if err := rm.startProcess(cmd); err != nil {
 		rm.activeMu.Lock()
 		if rm.active[m.ID] == running {
 			delete(rm.active, m.ID)
@@ -83,6 +83,14 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	fyne.Do(func() { rm.table.Refresh(); rm.refreshTrayMenu() })
 
 	go rm.guard("mount-exit", func() { rm.waitForMountExit(m, cmd, done, stderrBuf) })
+}
+
+// startProcess starts a new rclone process.
+func (rm *rcloneManager) startProcess(cmd *exec.Cmd) error {
+	if rm.startCmd != nil {
+		return rm.startCmd(cmd)
+	}
+	return cmd.Start()
 }
 
 // reportMountsHeld explains a mount that didn't start because the app is

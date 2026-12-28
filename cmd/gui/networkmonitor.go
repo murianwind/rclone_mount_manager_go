@@ -98,15 +98,7 @@ func (rm *rcloneManager) unmountAllOnDisconnect() {
 func (rm *rcloneManager) startNetworkMonitor() {
 	go func() {
 		var connected bool
-		rm.guard("network-monitor/init", func() {
-			connected = rm.probeNetwork()
-			if connected {
-				rm.setOfflineSince(time.Time{})
-				rm.autoMountAll()
-			} else {
-				rm.setOfflineSince(time.Now())
-			}
-		})
+		rm.guard("network-monitor/init", func() { connected = rm.networkStart() })
 		wasConnected := connected
 
 		for {
@@ -117,6 +109,19 @@ func (rm *rcloneManager) startNetworkMonitor() {
 			wasConnected = connected
 		}
 	}()
+}
+
+// networkStart is the monitor's first poll and returns whether we're
+// connected.
+func (rm *rcloneManager) networkStart() (connected bool) {
+	connected = rm.probeNetwork()
+	if connected {
+		rm.setOfflineSince(time.Time{})
+		rm.autoMountAll()
+	} else {
+		rm.setOfflineSince(time.Now())
+	}
+	return connected
 }
 
 // disconnectAfterFailures is how many polls in a row must fail before the

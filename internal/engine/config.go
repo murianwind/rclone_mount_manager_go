@@ -102,7 +102,7 @@ func (s Store) Load() (Config, error) {
 	// 2차: 손상된 원본을 보존 (삭제하지 않고 타임스탬프 붙여 이름 변경)
 	stamp := time.Now().Format("20060102_150405")
 	corrupted := filepath.Join(s.Dir, fmt.Sprintf("mounts.json.corrupted-%s", stamp))
-	if rerr := os.Rename(path, corrupted); rerr != nil {
+	if rerr := renameFile(path, corrupted); rerr != nil {
 		s.log("ERROR", fmt.Sprintf("[설정] 손상 파일 보존 실패: %v", rerr))
 	} else {
 		s.log("WARN", fmt.Sprintf("[설정] 손상된 파일 보존: %s", corrupted))

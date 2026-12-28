@@ -122,6 +122,9 @@ type rcloneManager struct {
 	// must keep the original before writing over it — see persist.
 	cfgUnreadable atomic.Bool
 
+	// startCmd replaces cmd.Start for a new rclone in tests (nil = real).
+	startCmd func(*exec.Cmd) error
+
 	// onViewsRefreshed, when set (tests only), runs after refreshViews.
 	onViewsRefreshed func()
 
