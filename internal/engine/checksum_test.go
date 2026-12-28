@@ -132,7 +132,7 @@ func TestDownloadRcloneVerifiesChecksum(t *testing.T) {
 		givenRcloneReleaseAt(t, srv)
 
 		destDir := t.TempDir()
-		status, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
+		status, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0")
 		thenNoError(t, err)
 		if status != DownloadStatusInstalled {
 			t.Errorf("상태 = %q, 기대값 %q", status, DownloadStatusInstalled)
@@ -150,7 +150,7 @@ func TestDownloadRcloneVerifiesChecksum(t *testing.T) {
 		givenRcloneReleaseAt(t, srv)
 
 		destDir := t.TempDir()
-		_, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
+		_, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0")
 		if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 			t.Errorf("해시가 다르면 checksum mismatch 오류가 나야 함, got %v", err)
 		}
@@ -162,7 +162,7 @@ func TestDownloadRcloneVerifiesChecksum(t *testing.T) {
 		givenRcloneReleaseAt(t, srv)
 
 		destDir := t.TempDir()
-		if _, err := DownloadRclone(srv.Client(), destDir, "1.65.0"); err == nil {
+		if _, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0"); err == nil {
 			t.Errorf("SHA256SUMS가 없으면 오류가 나야 함")
 		}
 		thenNoFiles(t, destDir)
@@ -176,7 +176,7 @@ func TestDownloadRcloneVerifiesChecksum(t *testing.T) {
 		givenRcloneReleaseAt(t, srv)
 
 		destDir := t.TempDir()
-		_, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
+		_, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0")
 		if err == nil || !strings.Contains(err.Error(), "no checksum") {
 			t.Errorf("이름이 없으면 no checksum 오류가 나야 함, got %v", err)
 		}

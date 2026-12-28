@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -48,13 +47,22 @@ func givenVerifiedRcloneRelease(t *testing.T, zipData []byte) *httptest.Server {
 	return srv
 }
 
-func TestDownloadRclone(t *testing.T) {
+// whenFetchedAndInstalled는 GUI와 같은 두 단계(내려받기·검증, 설치)를 이어서 한다.
+func whenFetchedAndInstalled(client *http.Client, destDir, version string) (string, error) {
+	exeData, err := FetchRclone(client, version)
+	if err != nil {
+		return "", err
+	}
+	return InstallRcloneExe(destDir, exeData)
+}
+
+func TestFetchThenInstallRclone(t *testing.T) {
 	Scenario(t, "GIVEN 정상적인 rclone.exe가 든 zip WHEN 다운로드 THEN rclone.exe로 바로 설치된다", func(t *testing.T) {
 		zipData := buildFakeRcloneZip(t, []byte("fake_exe"))
 		srv := givenVerifiedRcloneRelease(t, zipData)
 
 		destDir := t.TempDir()
-		status, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
+		status, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0")
 		thenNoError(t, err)
 		if status != DownloadStatusInstalled {
 			t.Errorf("상태 = %q, 기대값 %q", status, DownloadStatusInstalled)
@@ -78,7 +86,7 @@ func TestDownloadRclone(t *testing.T) {
 		destDir := t.TempDir()
 		givenRcloneExeInUse(t, destDir)
 
-		status, err := DownloadRclone(srv.Client(), destDir, "1.65.0")
+		status, err := whenFetchedAndInstalled(srv.Client(), destDir, "1.65.0")
 		thenNoError(t, err)
 		if status != DownloadStatusManual {
 			t.Errorf("상태 = %q, 기대값 %q", status, DownloadStatusManual)
@@ -102,7 +110,7 @@ func TestDownloadRclone(t *testing.T) {
 
 		srv := givenVerifiedRcloneRelease(t, buf.Bytes())
 
-		if _, err := DownloadRclone(srv.Client(), t.TempDir(), "1.65.0"); err == nil {
+		if _, err := whenFetchedAndInstalled(srv.Client(), t.TempDir(), "1.65.0"); err == nil {
 			t.Errorf("zip에 rclone.exe가 없으면 오류가 나야 함")
 		}
 	})
@@ -116,7 +124,7 @@ func givenRcloneExeInUse(t *testing.T, destDir string) {
 	orig := renameFile
 	renameFile = func(from, to string) error {
 		if to == locked {
-			return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.ETXTBSY}
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: errExeInUse}
 		}
 		return orig(from, to)
 	}

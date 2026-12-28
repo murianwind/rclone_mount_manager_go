@@ -52,19 +52,6 @@ func rcloneZipName(version string) string {
 	return fmt.Sprintf("rclone-v%s-windows-amd64.zip", version)
 }
 
-// DownloadRclone downloads the given rclone version and installs it as
-// rclone.exe in destDir, mirroring download_rclone(). It is FetchRclone
-// followed by InstallRcloneExe; callers that must stop mounts before the
-// install (the GUI) call the two steps separately, so a failed download
-// never leaves the mounts stopped.
-func DownloadRclone(client *http.Client, destDir, version string) (status string, err error) {
-	exeData, err := FetchRclone(client, version)
-	if err != nil {
-		return "", err
-	}
-	return InstallRcloneExe(destDir, exeData)
-}
-
 // FetchRclone downloads the given rclone version and returns the
 // rclone.exe it contains, writing nothing. The zip is checked against the
 // release's SHA256SUMS first; if that file is missing, has no entry for
