@@ -7,11 +7,13 @@ import (
 )
 
 // startScheduleMonitor checks every mount's schedules once a minute and
-// acts on engine.DecideScheduleAction's verdict. Runs an immediate check
-// on startup too, so a mount whose window is already open when the app
-// launches doesn't wait up to a minute for its first mount.
+// acts on engine.DecideScheduleAction's verdict. Runs a check on startup
+// too, as soon as the network monitor's first probe is done, so a mount
+// whose window is already open when the app launches doesn't wait up to a
+// minute for its first mount. Call startNetworkMonitor as well.
 func (rm *rcloneManager) startScheduleMonitor() {
 	go func() {
+		<-rm.netChecked
 		rm.guard("schedule-monitor", rm.tickSchedules)
 		for {
 			time.Sleep(time.Minute)
@@ -31,7 +33,8 @@ func (rm *rcloneManager) tickSchedules() {
 
 		switch engine.DecideScheduleAction(m.Schedules, now, running, skip) {
 		case engine.ScheduleActionMount:
-			if !rm.backoff.shouldSkip(m.ID, now) {
+			// 끊김이 확정된 동안에는 마운트하지 않는다(해제는 그대로 한다).
+			if !rm.linkDown.Load() && !rm.backoff.shouldSkip(m.ID, now) {
 				rm.mountWithOrigin(m, true)
 			}
 		case engine.ScheduleActionUnmount:

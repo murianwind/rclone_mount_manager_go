@@ -45,7 +45,8 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	stderrBuf := newCappedBuffer(maxRcloneStderrBytes)
 	cmd.Stderr = stderrBuf
 	done := make(chan struct{})
-	running := &runningMount{cmd: cmd, done: done, autoTriggered: auto, startedAt: time.Now()}
+	started := make(chan struct{})
+	running := &runningMount{cmd: cmd, done: done, started: started, autoTriggered: auto, startedAt: time.Now()}
 
 	// Reserve the mount before Start(). This closes the race between
 	// startup auto-mount, network-monitor transitions, and manual mounting.
@@ -59,10 +60,20 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 		rm.activeMu.Unlock()
 		return
 	}
+	// Checked under activeMu: networkTick sets linkDown before it collects
+	// the mounts to stop, so an automatic mount is either collected or
+	// refused here. A manual mount stays allowed.
+	if auto && rm.linkDown.Load() {
+		rm.activeMu.Unlock()
+		rm.logf("INFO", "[마운트] %s:%s 네트워크가 끊겨 자동 마운트를 시작하지 않음", m.Remote, m.RemotePath)
+		return
+	}
 	rm.active[m.ID] = running
 	rm.activeMu.Unlock()
 
-	if err := cmd.Start(); err != nil {
+	err := rm.startProcess(cmd)
+	close(started) // stopMountAndWait waits for this
+	if err != nil {
 		rm.activeMu.Lock()
 		if rm.active[m.ID] == running {
 			delete(rm.active, m.ID)
@@ -83,6 +94,14 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	fyne.Do(func() { rm.table.Refresh(); rm.refreshTrayMenu() })
 
 	go rm.guard("mount-exit", func() { rm.waitForMountExit(m, cmd, done, stderrBuf) })
+}
+
+// startProcess starts a new rclone process.
+func (rm *rcloneManager) startProcess(cmd *exec.Cmd) error {
+	if rm.startCmd != nil {
+		return rm.startCmd(cmd)
+	}
+	return cmd.Start()
 }
 
 // reportMountsHeld explains a mount that didn't start because the app is
@@ -287,7 +306,15 @@ func (rm *rcloneManager) stopMountAndWait(mountID string) {
 		running.stoppedByUs = true
 	}
 	rm.activeMu.Unlock()
-	if !ok || running.cmd.Process == nil {
+	if !ok {
+		return
+	}
+	// A mount still inside cmd.Start would otherwise come up after we
+	// returned and keep rclone.exe and the drive busy.
+	if running.started != nil {
+		<-running.started
+	}
+	if running.cmd.Process == nil {
 		return
 	}
 

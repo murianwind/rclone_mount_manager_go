@@ -70,7 +70,8 @@ func (s Store) log(level, msg string) {
 //     new mounts.json and return it
 //  3. backup missing/also corrupt -> rename the corrupted original to
 //     mounts.json.corrupted-<timestamp> (kept for manual recovery) and
-//     return DefaultConfig()
+//     return DefaultConfig(). If the rename fails, the original stays where
+//     it is and an error is returned, so it isn't saved over unpreserved
 //
 // A file that exists but can't be read (permissions, a lock, a directory in
 // its place) may still hold a good config, so it is left exactly where it
@@ -102,11 +103,13 @@ func (s Store) Load() (Config, error) {
 	// 2차: 손상된 원본을 보존 (삭제하지 않고 타임스탬프 붙여 이름 변경)
 	stamp := time.Now().Format("20060102_150405")
 	corrupted := filepath.Join(s.Dir, fmt.Sprintf("mounts.json.corrupted-%s", stamp))
-	if rerr := os.Rename(path, corrupted); rerr != nil {
+	if rerr := renameFile(path, corrupted); rerr != nil {
+		// 원본이 그 자리에 남아 있으므로 오류를 돌려줘, 호출자가 저장하기 전에
+		// 따로 보존하게 한다(PreserveUnreadable).
 		s.log("ERROR", fmt.Sprintf("[설정] 손상 파일 보존 실패: %v", rerr))
-	} else {
-		s.log("WARN", fmt.Sprintf("[설정] 손상된 파일 보존: %s", corrupted))
+		return DefaultConfig(), fmt.Errorf("mounts.json is corrupted and could not be set aside: %w", rerr)
 	}
+	s.log("WARN", fmt.Sprintf("[설정] 손상된 파일 보존: %s", corrupted))
 
 	return DefaultConfig(), nil
 }

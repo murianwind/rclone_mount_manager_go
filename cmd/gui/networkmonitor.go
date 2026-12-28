@@ -99,13 +99,8 @@ func (rm *rcloneManager) startNetworkMonitor() {
 	go func() {
 		var connected bool
 		rm.guard("network-monitor/init", func() {
-			connected = rm.probeNetwork()
-			if connected {
-				rm.setOfflineSince(time.Time{})
-				rm.autoMountAll()
-			} else {
-				rm.setOfflineSince(time.Now())
-			}
+			defer close(rm.netChecked) // even if the check panics
+			connected = rm.networkStart()
 		})
 		wasConnected := connected
 
@@ -117,6 +112,20 @@ func (rm *rcloneManager) startNetworkMonitor() {
 			wasConnected = connected
 		}
 	}()
+}
+
+// networkStart is the monitor's first poll and returns whether we're
+// connected.
+func (rm *rcloneManager) networkStart() (connected bool) {
+	connected = rm.probeNetwork()
+	if connected {
+		rm.setOfflineSince(time.Time{})
+		rm.autoMountAll()
+	} else {
+		rm.setOfflineSince(time.Now())
+	}
+	rm.linkDown.Store(!connected)
+	return connected
 }
 
 // disconnectAfterFailures is how many polls in a row must fail before the
@@ -158,6 +167,9 @@ func nextLinkState(wasConnected bool, failures int, probeOK bool) (connected boo
 func (rm *rcloneManager) networkTick(wasConnected bool) (connected bool) {
 	ok := rm.probeNetwork()
 	connected, rm.probeFailures = nextLinkState(wasConnected, rm.probeFailures, ok)
+	// Set before unmountAllOnDisconnect collects what's running, so the
+	// schedule monitor doesn't start a mount behind its back.
+	rm.linkDown.Store(!connected)
 	if ok {
 		if !rm.getOfflineSince().IsZero() || !wasConnected {
 			rm.setOfflineSince(time.Time{})

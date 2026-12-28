@@ -23,8 +23,11 @@ import (
 // waitForMountExit, so a failed mount can show *why* it failed instead of
 // just going quietly back to "해제됨".
 type runningMount struct {
-	cmd           *exec.Cmd
-	done          chan struct{}
+	cmd  *exec.Cmd
+	done chan struct{}
+	// started is closed once cmd.Start has returned, after which cmd.Process
+	// is safe to read (nil if the start failed). Nil means already started.
+	started       chan struct{}
 	stoppedByUs   bool
 	autoTriggered bool      // started by autoMountAll(), not a direct user action
 	startedAt     time.Time // lets the exit handler tell a quick failure from a long healthy run
@@ -77,6 +80,15 @@ type rcloneManager struct {
 	offlineMu    sync.Mutex
 	offlineSince time.Time
 
+	// linkDown is the network monitor's confirmed verdict (see
+	// disconnectAfterFailures), unlike offlineSince which is already set by
+	// the first failed probe. The schedule monitor doesn't mount while it
+	// is set.
+	linkDown atomic.Bool
+	// netChecked is closed once the network monitor's first check is done.
+	// The schedule monitor waits for it, since linkDown means nothing before.
+	netChecked chan struct{}
+
 	// appUpdateAvailable/rcloneUpdateAvailable drive the tray tooltip's
 	// status text (see updateTrayTooltip). Only ever touched from the
 	// Fyne UI thread (inside fyne.Do), so no separate mutex.
@@ -121,6 +133,9 @@ type rcloneManager struct {
 	// startup: rm.cfg then came from the backup or defaults, so persist
 	// must keep the original before writing over it — see persist.
 	cfgUnreadable atomic.Bool
+
+	// startCmd replaces cmd.Start for a new rclone in tests (nil = real).
+	startCmd func(*exec.Cmd) error
 
 	// onViewsRefreshed, when set (tests only), runs after refreshViews.
 	onViewsRefreshed func()
@@ -209,6 +224,7 @@ func newRcloneManager(appDir string, log engine.RotatingLog, win fyne.Window) *r
 		store:        engine.Store{Dir: appDir, Log: func(level, msg string) { _ = log.Write(level, msg) }},
 		win:          win,
 		active:       map[string]*runningMount{},
+		netChecked:   make(chan struct{}),
 		staleRetries: map[string]int{},
 		scheduleSkip: map[string]bool{},
 		dialogGate:   keyedGate{maxHold: dialogGateMaxHold},
