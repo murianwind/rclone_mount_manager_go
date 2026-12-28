@@ -233,3 +233,86 @@ func TestStopWhileMountIsStarting(t *testing.T) {
 		}
 	})
 }
+
+func TestScheduleAtStartupAndDisconnectRace(t *testing.T) {
+	scheduled := engine.Mount{ID: "s", Remote: "gds", Drive: "S:", Schedules: []engine.Schedule{weekWindow(false)}}
+
+	setup := func(t *testing.T) (*rcloneManager, *atomic.Int32) {
+		if !engine.IsWithinSchedule(scheduled.Schedules, time.Now()) {
+			t.Skip("23:59 한 분 동안은 이 일정 밖이라 건너뜀")
+		}
+		rm := newTestManager(t, scheduled)
+		givenFakeRclone(t, rm)
+		return rm, countStarts(rm)
+	}
+	// whenStartedLikeMain은 main과 같은 순서로 두 모니터를 켠다. 첫 연결
+	// 확인은 release를 닫을 때까지 끝나지 않고, online을 돌려준다.
+	whenStartedLikeMain := func(rm *rcloneManager, online bool) (release chan struct{}) {
+		release = make(chan struct{})
+		rm.probe = func() bool {
+			<-release
+			return online
+		}
+		rm.startNetworkMonitor()
+		rm.startScheduleMonitor()
+		return release
+	}
+	thenNoStarts := func(t *testing.T, starts *atomic.Int32, when string) {
+		t.Helper()
+		time.Sleep(300 * time.Millisecond)
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("%s 마운트를 %d번 시도함", when, got)
+		}
+	}
+
+	Scenario(t, "GIVEN 오프라인으로 앱을 켜고 첫 연결 확인이 아직 안 끝남 WHEN 두 모니터가 시작됨 THEN 확인 전에도 뒤에도 일정 마운트를 하지 않는다 (#48 회귀 테스트)", func(t *testing.T) {
+		rm, starts := setup(t)
+
+		release := whenStartedLikeMain(rm, false)
+
+		thenNoStarts(t, starts, "연결 확인 전에")
+		close(release)
+		thenNoStarts(t, starts, "오프라인 확인 뒤에")
+	})
+
+	Scenario(t, "GIVEN 온라인으로 앱을 켬 WHEN 첫 연결 확인이 끝남 THEN 1분을 기다리지 않고 일정 마운트를 한다", func(t *testing.T) {
+		rm, starts := setup(t)
+
+		release := whenStartedLikeMain(rm, true)
+		close(release)
+
+		deadline := time.Now().Add(5 * time.Second)
+		for starts.Load() == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("일정 마운트를 시도하지 않음")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	Scenario(t, "GIVEN 일정 확인이 온라인이라고 본 직후 끊김이 확정됨 WHEN 자동 마운트가 뒤늦게 예약하려 함 THEN 시작하지 않는다 (#48 회귀 테스트)", func(t *testing.T) {
+		rm, starts := setup(t)
+		up := &atomic.Bool{}
+		givenProbe(rm, up)
+		whenPolled(rm, true, disconnectAfterFailures)
+
+		rm.mountWithOrigin(scheduled, true)
+
+		if got := starts.Load(); got != 0 || rm.isRunning("s") {
+			t.Fatalf("끊김 확정 뒤에 자동 마운트를 %d번 시도함", got)
+		}
+	})
+
+	Scenario(t, "GIVEN 끊김이 확정됨 WHEN 사용자가 직접 마운트 THEN 시도한다 (부정 케이스)", func(t *testing.T) {
+		rm, starts := setup(t)
+		up := &atomic.Bool{}
+		givenProbe(rm, up)
+		whenPolled(rm, true, disconnectAfterFailures)
+
+		rm.mountWithOrigin(scheduled, false)
+
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("직접 마운트 시도 %d번, 기대값 1", got)
+		}
+	})
+}
