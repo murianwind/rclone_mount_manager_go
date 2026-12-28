@@ -154,3 +154,8 @@ jobs:
 
       - name: build check (GUI compiles for Windows)
         run: go build -ldflags -H=windowsgui -o RcloneManager.exe ./cmd/gui
+
+      # 배포 대상이 Windows 라 engine 테스트를 Windows 에서도 돌린다. 작업 개체,
+      # 단일 실행 표시, 정상 종료 신호, Run 키는 여기서만 확인된다(*_windows_test.go).
+      - name: go test (engine, Windows)
+        run: go test -v ./internal/...
