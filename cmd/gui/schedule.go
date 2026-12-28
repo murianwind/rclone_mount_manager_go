@@ -31,7 +31,8 @@ func (rm *rcloneManager) tickSchedules() {
 
 		switch engine.DecideScheduleAction(m.Schedules, now, running, skip) {
 		case engine.ScheduleActionMount:
-			if !rm.backoff.shouldSkip(m.ID, now) {
+			// 끊김이 확정된 동안에는 마운트하지 않는다(해제는 그대로 한다).
+			if !rm.linkDown.Load() && !rm.backoff.shouldSkip(m.ID, now) {
 				rm.mountWithOrigin(m, true)
 			}
 		case engine.ScheduleActionUnmount:

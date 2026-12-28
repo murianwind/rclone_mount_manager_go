@@ -45,7 +45,8 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	stderrBuf := newCappedBuffer(maxRcloneStderrBytes)
 	cmd.Stderr = stderrBuf
 	done := make(chan struct{})
-	running := &runningMount{cmd: cmd, done: done, autoTriggered: auto, startedAt: time.Now()}
+	started := make(chan struct{})
+	running := &runningMount{cmd: cmd, done: done, started: started, autoTriggered: auto, startedAt: time.Now()}
 
 	// Reserve the mount before Start(). This closes the race between
 	// startup auto-mount, network-monitor transitions, and manual mounting.
@@ -62,7 +63,9 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 	rm.active[m.ID] = running
 	rm.activeMu.Unlock()
 
-	if err := rm.startProcess(cmd); err != nil {
+	err := rm.startProcess(cmd)
+	close(started) // stopMountAndWait waits for this
+	if err != nil {
 		rm.activeMu.Lock()
 		if rm.active[m.ID] == running {
 			delete(rm.active, m.ID)
@@ -295,7 +298,15 @@ func (rm *rcloneManager) stopMountAndWait(mountID string) {
 		running.stoppedByUs = true
 	}
 	rm.activeMu.Unlock()
-	if !ok || running.cmd.Process == nil {
+	if !ok {
+		return
+	}
+	// A mount still inside cmd.Start would otherwise come up after we
+	// returned and keep rclone.exe and the drive busy.
+	if running.started != nil {
+		<-running.started
+	}
+	if running.cmd.Process == nil {
 		return
 	}
 

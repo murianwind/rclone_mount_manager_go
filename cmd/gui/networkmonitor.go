@@ -121,6 +121,7 @@ func (rm *rcloneManager) networkStart() (connected bool) {
 	} else {
 		rm.setOfflineSince(time.Now())
 	}
+	rm.linkDown.Store(!connected)
 	return connected
 }
 
@@ -163,6 +164,9 @@ func nextLinkState(wasConnected bool, failures int, probeOK bool) (connected boo
 func (rm *rcloneManager) networkTick(wasConnected bool) (connected bool) {
 	ok := rm.probeNetwork()
 	connected, rm.probeFailures = nextLinkState(wasConnected, rm.probeFailures, ok)
+	// Set before unmountAllOnDisconnect collects what's running, so the
+	// schedule monitor doesn't start a mount behind its back.
+	rm.linkDown.Store(!connected)
 	if ok {
 		if !rm.getOfflineSince().IsZero() || !wasConnected {
 			rm.setOfflineSince(time.Time{})

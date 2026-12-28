@@ -34,8 +34,15 @@ func DownloadAppUpdate(client *http.Client, destDir string, asset, sums ReleaseA
 	if err != nil {
 		return "", err
 	}
+	// SwapInUpdate가 이 파일을 곧바로 실행 파일 자리에 옮기므로, 디스크에
+	// 동기화한 임시 파일을 이름만 바꿔 둔다(InstallRcloneExe와 같은 방식).
+	tmp, err := writeTempSynced(destDir, "RcloneManager-*.exe.tmp", exeData)
+	if err != nil {
+		return "", err
+	}
 	newExePath = filepath.Join(destDir, "RcloneManager_new.exe")
-	if err := os.WriteFile(newExePath, exeData, 0o755); err != nil {
+	if err := renameFile(tmp, newExePath); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
 	return newExePath, nil
