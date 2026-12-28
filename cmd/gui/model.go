@@ -85,6 +85,9 @@ type rcloneManager struct {
 	// the first failed probe. The schedule monitor doesn't mount while it
 	// is set.
 	linkDown atomic.Bool
+	// netChecked is closed once the network monitor's first check is done.
+	// The schedule monitor waits for it, since linkDown means nothing before.
+	netChecked chan struct{}
 
 	// appUpdateAvailable/rcloneUpdateAvailable drive the tray tooltip's
 	// status text (see updateTrayTooltip). Only ever touched from the
@@ -221,6 +224,7 @@ func newRcloneManager(appDir string, log engine.RotatingLog, win fyne.Window) *r
 		store:        engine.Store{Dir: appDir, Log: func(level, msg string) { _ = log.Write(level, msg) }},
 		win:          win,
 		active:       map[string]*runningMount{},
+		netChecked:   make(chan struct{}),
 		staleRetries: map[string]int{},
 		scheduleSkip: map[string]bool{},
 		dialogGate:   keyedGate{maxHold: dialogGateMaxHold},

@@ -98,7 +98,10 @@ func (rm *rcloneManager) unmountAllOnDisconnect() {
 func (rm *rcloneManager) startNetworkMonitor() {
 	go func() {
 		var connected bool
-		rm.guard("network-monitor/init", func() { connected = rm.networkStart() })
+		rm.guard("network-monitor/init", func() {
+			defer close(rm.netChecked) // even if the check panics
+			connected = rm.networkStart()
+		})
 		wasConnected := connected
 
 		for {

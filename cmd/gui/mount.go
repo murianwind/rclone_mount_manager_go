@@ -60,6 +60,14 @@ func (rm *rcloneManager) mountWithOrigin(m engine.Mount, auto bool) {
 		rm.activeMu.Unlock()
 		return
 	}
+	// Checked under activeMu: networkTick sets linkDown before it collects
+	// the mounts to stop, so an automatic mount is either collected or
+	// refused here. A manual mount stays allowed.
+	if auto && rm.linkDown.Load() {
+		rm.activeMu.Unlock()
+		rm.logf("INFO", "[마운트] %s:%s 네트워크가 끊겨 자동 마운트를 시작하지 않음", m.Remote, m.RemotePath)
+		return
+	}
 	rm.active[m.ID] = running
 	rm.activeMu.Unlock()
 
