@@ -14,7 +14,8 @@ import (
 // 개발자 PC에서 돌려도 시작프로그램 등록이 그대로 남는다.
 func preserveRunValue(t *testing.T) {
 	t.Helper()
-	key, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE|registry.SET_VALUE)
+	// 새로 만든 계정(CI 러너)에는 Run 키가 아직 없을 수 있어, 없으면 만든다.
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE|registry.SET_VALUE)
 	thenNoError(t, err)
 	original, _, readErr := key.GetStringValue(startupValueName)
 	t.Cleanup(func() {

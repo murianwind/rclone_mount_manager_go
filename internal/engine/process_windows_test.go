@@ -6,12 +6,14 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -22,7 +24,8 @@ const helperEnv = "RCLONEMANAGER_TEST_HELPER"
 
 // TestMain은 이 테스트 실행 파일을 도우미 프로세스로도 쓴다: "sleeper"는
 // rclone처럼 오래 떠 있고, "signaller"는 콘솔이 없는 GUI 앱처럼 sleeper를
-// 띄운 뒤 정상 종료 신호를 보낸다.
+// 띄운 뒤 정상 종료 신호를 보낸다. "owner"는 sleeper를 자기 작업 개체에 묶고
+// 있다가 표준 입력이 닫히면 sleeper를 그대로 둔 채 끝난다(앱 비정상 종료).
 func TestMain(m *testing.M) {
 	switch os.Getenv(helperEnv) {
 	case "sleeper":
@@ -31,6 +34,8 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "signaller":
 		os.Exit(runSignaller())
+	case "owner":
+		os.Exit(runOwner())
 	}
 	os.Exit(m.Run())
 }
@@ -80,17 +85,20 @@ func runSignaller() int {
 	}
 }
 
-func isInJob(t *testing.T, pid int, job windows.Handle) bool {
-	t.Helper()
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	thenNoError(t, err)
-	defer windows.CloseHandle(h)
-	var result int32
-	r1, _, e1 := kernel32.NewProc("IsProcessInJob").Call(uintptr(h), uintptr(job), uintptr(unsafe.Pointer(&result)))
-	if r1 == 0 {
-		t.Fatal(e1)
+func runOwner() int {
+	cmd, _, err := startSleeper()
+	if err != nil {
+		fmt.Println("sleeper 시작 실패:", err)
+		return 1
 	}
-	return result != 0
+	if err := TieProcessToApp(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		fmt.Println("묶기 실패:", err)
+		return 1
+	}
+	fmt.Println(cmd.Process.Pid)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
 }
 
 func TestSignalGracefulStop_Windows(t *testing.T) {
@@ -108,20 +116,52 @@ func TestSignalGracefulStop_Windows(t *testing.T) {
 }
 
 func TestTieProcessToApp_Windows(t *testing.T) {
-	Scenario(t, "GIVEN 앱이 띄운 프로세스 WHEN 앱과 묶음 THEN 앱의 작업 개체에 들어간다", func(t *testing.T) {
-		cmd, done, err := startSleeper()
+	Scenario(t, "GIVEN 앱과 묶은 프로세스 WHEN 앱이 그 프로세스를 끝내지 않고 종료됨 THEN Windows가 그 프로세스도 끝낸다", func(t *testing.T) {
+		owner := exec.Command(os.Args[0])
+		owner.Env = append(os.Environ(), helperEnv+"=owner")
+		stdin, err := owner.StdinPipe()
+		thenNoError(t, err)
+		stdout, err := owner.StdoutPipe()
+		thenNoError(t, err)
+		thenNoError(t, owner.Start())
+		t.Cleanup(func() { _ = owner.Process.Kill() })
+
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		thenNoError(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil {
+			t.Fatalf("owner 실패: %s", line)
+		}
+		child, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, uint32(pid))
 		thenNoError(t, err)
 		t.Cleanup(func() {
-			_ = cmd.Process.Kill()
-			<-done
+			_ = windows.TerminateProcess(child, 1)
+			_ = windows.CloseHandle(child)
 		})
 
-		thenNoError(t, TieProcessToApp(cmd.Process.Pid))
+		thenNoError(t, stdin.Close())
+		thenNoError(t, owner.Wait())
 
-		job, err := appJobObject()
+		event, err := windows.WaitForSingleObject(child, 10_000)
 		thenNoError(t, err)
-		if !isInJob(t, cmd.Process.Pid, job) {
-			t.Errorf("프로세스가 앱의 작업 개체에 없음")
+		if event != windows.WAIT_OBJECT_0 {
+			t.Errorf("앱이 끝났는데 묶은 프로세스가 남아 있음")
+		}
+	})
+}
+
+func TestIsFileInUse_Windows(t *testing.T) {
+	for _, code := range []windows.Errno{windows.ERROR_ACCESS_DENIED, windows.ERROR_SHARING_VIOLATION, windows.ERROR_LOCK_VIOLATION} {
+		Scenario(t, fmt.Sprintf("GIVEN Windows 오류 %d를 감싼 이름 바꾸기 오류 WHEN 판정 THEN 사용 중이다", code), func(t *testing.T) {
+			if !isFileInUse(&os.LinkError{Op: "rename", Old: "a", New: "b", Err: code}) {
+				t.Errorf("사용 중으로 봐야 함: %v", code)
+			}
+		})
+	}
+
+	Scenario(t, "GIVEN 디스크가 가득 찬 오류 WHEN 판정 THEN 사용 중이 아니다 (부정 케이스)", func(t *testing.T) {
+		if isFileInUse(&os.LinkError{Op: "rename", Old: "a", New: "b", Err: windows.ERROR_DISK_FULL}) {
+			t.Errorf("사용 중이 아니어야 함")
 		}
 	})
 }
